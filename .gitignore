@@ -1,0 +1,21 @@
+# macOS
+.DS_Store
+
+# STM32 build artifacts
+build/
+*.bin
+*.elf
+*.hex
+*.map
+*.o
+*.d
+*.lst
+
+# Python artifacts
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Local environment
+.vscode/
+.idea/

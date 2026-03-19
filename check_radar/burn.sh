@@ -1,0 +1,12 @@
+#!/bin/bash
+
+# Exit on error
+set -e
+
+echo "Building project..."
+make -j$(sysctl -n hw.ncpu)
+
+echo "Flashing project..."
+st-flash write build/check_radar.bin 0x08000000
+
+echo "Done!"
