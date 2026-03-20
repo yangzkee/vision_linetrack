@@ -115,16 +115,16 @@ int main(void) {
                  &w_int) == 3) {
         // 数据收到且解析成功，翻转 LED 指示灯
         HAL_GPIO_TogglePin(LED0_GPIO_Port, LED0_Pin);
-        
+
         // 解析出的 vx_int / 100.0f 是来自 Maix 的 0-100 原始值
         float vx_in = vx_int / 100.0f;
         float vy_in = vy_int / 100.0f;
-        float w_in  = w_int / 100.0f;
+        float w_in = w_int / 100.0f;
 
         // 根据用户要求：把输入当作百分比，Vmax 为 40 (例如输入 40 得到速度 16)
         float vx_out = (vx_in / 100.0f) * 40.0f;
         float vy_out = (vy_in / 100.0f) * 40.0f;
-        float w_out  = (w_in / 100.0f) * 40.0f;
+        float w_out = (w_in / 100.0f) * 40.0f;
 
         Dcar_SendVel(vx_out, vy_out, w_out);
       }
