@@ -47,12 +47,28 @@
 UART_HandleTypeDef huart1;
 UART_HandleTypeDef huart2;
 
-/* UART2 Receive Buffer */
+/* UART2 Receive Buffer (from Maix) */
 #define UART2_BUF_SIZE 128
 uint8_t uart2_rx_buf[UART2_BUF_SIZE];
 uint8_t uart2_rx_idx = 0;
 uint8_t uart2_rx_byte = 0;
 volatile uint8_t uart2_line_complete = 0;
+
+/* UART1 Receive Buffer (from Chassis) */
+#define ODOM_FRAME_LEN 43
+uint8_t uart1_rx_buf[64];
+uint8_t uart1_rx_idx = 0;
+uint8_t uart1_rx_byte = 0;
+volatile uint8_t uart1_frame_ready = 0;
+
+/* ODOM Task State */
+typedef enum {
+    ODOM_IDLE,
+    ODOM_REQUESTED,
+    ODOM_DONE
+} OdomTaskState_t;
+OdomTaskState_t odom_task_state = ODOM_IDLE;
+uint8_t stop_cmd_count = 0;
 /* USER CODE END PV */
 
 /* Private function prototypes -----------------------------------------------*/
@@ -104,6 +120,7 @@ int main(void) {
 
   /* Infinite loop */
   /* USER CODE BEGIN WHILE */
+  HAL_UART_Receive_IT(&huart1, (uint8_t *)&uart1_rx_byte, 1);
   HAL_UART_Receive_IT(&huart2, (uint8_t *)&uart2_rx_byte, 1);
   while (1) {
     /* USER CODE END WHILE */
@@ -113,23 +130,59 @@ int main(void) {
       int vx_int, vy_int, w_int;
       if (sscanf((char *)uart2_rx_buf, "Vx:%d Vy:%d W:%d", &vx_int, &vy_int,
                  &w_int) == 3) {
-        // 数据收到且解析成功，翻转 LED 指示灯
+        // 数据收到且解析成功
         HAL_GPIO_TogglePin(LED0_GPIO_Port, LED0_Pin);
 
-        // 解析出的 vx_int / 100.0f 是来自 Maix 的 0-100 原始值
-        float vx_in = vx_int / 100.0f;
-        float vy_in = vy_int / 100.0f;
-        float w_in = w_int / 100.0f;
+        if (vx_int == 0 && vy_int == 0 && w_int == 0) {
+          /* 临时注释掉 ODOM 闭环逻辑，后续需要时手动开启
+          // 小车收到停止指令，计数器递增
+          if (stop_cmd_count < 10) {
+            stop_cmd_count++;
+          } else {
+            // 只有连续收到 10 次停止指令，才进行 ODOM 访问和后续操作
+            if (odom_task_state == ODOM_IDLE) {
+              Dcar_RequestOdomContinuous(10);
+              odom_task_state = ODOM_REQUESTED;
+            }
+          }
+          */
+          Dcar_SendVel(0, 0, 0); // 正常发送停止
+        } else {
+          // 有移动指令，重置停止计数器和任务状态
+          stop_cmd_count = 0;
+          odom_task_state = ODOM_IDLE;
+          
+          float vx_in = vx_int / 100.0f;
+          float vy_in = vy_int / 100.0f;
+          float w_in = w_int / 100.0f;
 
-        // 根据用户要求：把输入当作百分比，Vmax 为 40 (例如输入 40 得到速度 16)
-        float vx_out = (vx_in / 100.0f) * 40.0f;
-        float vy_out = (vy_in / 100.0f) * 40.0f;
-        float w_out = (w_in / 100.0f) * 40.0f;
+          float vx_out = (vx_in / 100.0f) * 40.0f;
+          float vy_out = (vy_in / 100.0f) * 40.0f;
+          float w_out = (w_in / 100.0f) * 40.0f;
 
-        Dcar_SendVel(vx_out, vy_out, w_out);
+          Dcar_SendVel(vx_out, vy_out, w_out);
+        }
       }
       uart2_line_complete = 0;
     }
+
+    /* 临时注释掉 ODOM 反馈处理逻辑
+    // 处理来自底盘的 ODOM 反馈
+    if (odom_task_state == ODOM_REQUESTED && uart1_frame_ready) {
+      int32_t pos_x_raw;
+      memcpy(&pos_x_raw, &uart1_rx_buf[24], 4);
+      
+      if (pos_x_raw < 0) {
+        Dcar_SendRot(0, 0, 90.0f, 20.0f); // 左转 90 度
+      } else if (pos_x_raw > 0) {
+        Dcar_SendRot(0, 0, -90.0f, 20.0f); // 右转 90 度
+      }
+      
+      Dcar_RequestOdomSingle(10); // 停止持续回传
+      odom_task_state = ODOM_DONE;
+      uart1_frame_ready = 0;
+    }
+    */
 
     HAL_Delay(10);
   }
@@ -273,6 +326,10 @@ void HAL_UART_MspInit(UART_HandleTypeDef *huart) {
     GPIO_InitStruct.Mode = GPIO_MODE_INPUT;
     GPIO_InitStruct.Pull = GPIO_NOPULL;
     HAL_GPIO_Init(GPIOA, &GPIO_InitStruct);
+
+    /* USART1 interrupt Init */
+    HAL_NVIC_SetPriority(USART1_IRQn, 0, 0);
+    HAL_NVIC_EnableIRQ(USART1_IRQn);
   } else if (huart->Instance == USART2) {
     /* Peripheral clock enable */
     __HAL_RCC_USART2_CLK_ENABLE();
@@ -336,6 +393,18 @@ void HAL_UART_RxCpltCallback(UART_HandleTypeDef *huart) {
       }
     }
     HAL_UART_Receive_IT(&huart2, (uint8_t *)&uart2_rx_byte, 1);
+  } else if (huart->Instance == USART1) {
+    // 自动寻找底盘 ODOM 43 字节定长帧
+    uart1_rx_buf[uart1_rx_idx++] = uart1_rx_byte;
+    if (uart1_rx_buf[0] != 0xDF) {
+        uart1_rx_idx = 0;
+    } else if (uart1_rx_idx >= ODOM_FRAME_LEN) {
+        if (uart1_rx_buf[3] == 0x6C && uart1_rx_buf[4] == 0x80) {
+            uart1_frame_ready = 1;
+        }
+        uart1_rx_idx = 0;
+    }
+    HAL_UART_Receive_IT(&huart1, (uint8_t *)&uart1_rx_byte, 1);
   }
 }
 /* USER CODE END 4 */

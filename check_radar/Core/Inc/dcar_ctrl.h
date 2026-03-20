@@ -29,4 +29,16 @@ void Dcar_SendRot(float r_x, float r_y, float r_z, float r_max);
  */
 void Dcar_SendVel(float V_x, float V_y, float V_z);
 
+/**
+ * @brief 请求单次 ODOM 数据
+ * @param freq 请求频率参数 (Hz)
+ */
+void Dcar_RequestOdomSingle(uint8_t freq);
+
+/**
+ * @brief 请求持续推送 ODOM 数据
+ * @param freq 推送频率 (Hz)
+ */
+void Dcar_RequestOdomContinuous(uint8_t freq);
+
 #endif /* __DCAR_CTRL_H */

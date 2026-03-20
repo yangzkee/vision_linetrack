@@ -15,6 +15,15 @@ extern UART_HandleTypeDef huart1;
 #define SUB_CMD_VEL_MOTION    0x67
 #define SUB_CMD_ADAPTIVE_DISP  0x65
 #define SUB_CMD_ROTATION       0x66
+#define SUB_CMD_NO_HEAD_LINE   0x62
+
+/* Data Access Commands */
+#define CMD_DATA_ACCESS       0x04
+#define SUB_CMD_ODOM_DATA1    0x80
+
+/* ODOM Access Types */
+#define ODOM_ACCESS_CONTINUOUS 0x01
+#define ODOM_ACCESS_SINGLE     0x02
 
 /* Scale Factors (Matching dcar_arc.py) */
 /* SCALE_POSITION originally 10000, corrected to 23810 to fix distance discrepancy */
@@ -125,4 +134,36 @@ void Dcar_SendVel(float V_x, float V_y, float V_z) {
     frame[12] = FRAME_TAIL;
     _add_checksum(frame, 0x06);
     _send_frame(frame, 15);
+}
+
+void Dcar_RequestOdomSingle(uint8_t freq) {
+    /* Frame: Header(5) + Len(1) + Data(2) + Tail(1) + Checksum(2) = 11 bytes */
+    uint8_t frame[11];
+    frame[0] = FRAME_HEADER;
+    frame[1] = ROBOT_ID;
+    frame[2] = PC_ID;
+    frame[3] = CMD_DATA_ACCESS;
+    frame[4] = SUB_CMD_ODOM_DATA1;
+    frame[5] = 0x02;
+    frame[6] = ODOM_ACCESS_SINGLE;
+    frame[7] = freq;
+    frame[8] = FRAME_TAIL;
+    _add_checksum(frame, 0x02);
+    _send_frame(frame, 11);
+}
+
+void Dcar_RequestOdomContinuous(uint8_t freq) {
+    /* Frame: Header(5) + Len(1) + Data(2) + Tail(1) + Checksum(2) = 11 bytes */
+    uint8_t frame[11];
+    frame[0] = FRAME_HEADER;
+    frame[1] = ROBOT_ID;
+    frame[2] = PC_ID;
+    frame[3] = CMD_DATA_ACCESS;
+    frame[4] = SUB_CMD_ODOM_DATA1;
+    frame[5] = 0x02;
+    frame[6] = ODOM_ACCESS_CONTINUOUS;
+    frame[7] = freq;
+    frame[8] = FRAME_TAIL;
+    _add_checksum(frame, 0x02);
+    _send_frame(frame, 11);
 }
