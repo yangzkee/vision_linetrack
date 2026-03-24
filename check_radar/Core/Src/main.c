@@ -15,7 +15,6 @@
 UART_HandleTypeDef huart1;
 UART_HandleTypeDef huart2;
 UART_HandleTypeDef huart3;
-UART_HandleTypeDef huart4;
 
 /* UART2 Receive Buffer (from Maix) */
 #define UART2_BUF_SIZE 128
@@ -33,21 +32,15 @@ uint8_t uart1_rx_byte = 0;
 volatile uint8_t uart1_frame_ready = 0;
 volatile uint8_t motion_done = 0;
 
-/* UART3 Receive Buffer (from LoRa) */
-#define UART3_BUF_SIZE 128
-uint8_t uart3_rx_buf[UART3_BUF_SIZE];
+/* USART3 Receive Buffer (from Radar) */
+#define RADAR_FRAME_LEN 14
+uint8_t uart3_rx_buf[64];
 uint8_t uart3_rx_idx = 0;
 uint8_t uart3_rx_byte = 0;
-volatile uint8_t uart3_line_complete = 0;
-
-/* UART4 Receive Buffer (from Radar) */
-#define RADAR_FRAME_LEN 14
-uint8_t uart4_rx_buf[64];
-uint8_t uart4_rx_idx = 0;
-uint8_t uart4_rx_byte = 0;
 float radar_distance = 0.0f;
 float radar_angle = 0.0f;
 volatile uint8_t radar_data_ready = 0;
+volatile uint8_t radar_parsing_enabled = 0;
 
 /* Control States */
 typedef enum { ODOM_IDLE, ODOM_REQUESTED, ODOM_DONE } OdomTaskState_t;
@@ -72,6 +65,26 @@ typedef enum {
 } MoveSequenceState_t;
 MoveSequenceState_t move_seq_state = SEQ_IDLE;
 
+typedef enum {
+  RADAR_TEST_IDLE,
+  RADAR_TEST_TURN_LEFT_30,
+  RADAR_TEST_WAIT_LEFT_DONE,
+  RADAR_TEST_SAMPLING_LEFT,
+  RADAR_TEST_TURN_RIGHT_60,
+  RADAR_TEST_WAIT_RIGHT_DONE,
+  RADAR_TEST_SAMPLING_RIGHT,
+  RADAR_TEST_TURN_BACK_30,
+  RADAR_TEST_COMPARE,
+  RADAR_TEST_DONE
+} RadarTestState_t;
+RadarTestState_t radar_test_state = RADAR_TEST_TURN_LEFT_30;
+
+float left_avg_dist = 0.0f;
+float right_avg_dist = 0.0f;
+float radar_samples[10];
+uint8_t sample_count = 0;
+uint32_t last_blink_tick = 0;
+
 uint8_t stop_cmd_count = 0;
 uint16_t corner_count = 0;
 uint8_t was_blind_turning = 0;
@@ -82,7 +95,6 @@ static void MX_GPIO_Init(void);
 void MX_USART1_UART_Init(void);
 void MX_USART2_UART_Init(void);
 void MX_USART3_UART_Init(void);
-void MX_UART4_Init(void);
 
 int main(void) {
   HAL_Init();
@@ -91,19 +103,111 @@ int main(void) {
   MX_USART1_UART_Init();
   MX_USART2_UART_Init();
   MX_USART3_UART_Init();
-  MX_UART4_Init();
 
   HAL_UART_Receive_IT(&huart1, (uint8_t *)&uart1_rx_byte, 1);
   HAL_UART_Receive_IT(&huart2, (uint8_t *)&uart2_rx_byte, 1);
   HAL_UART_Receive_IT(&huart3, (uint8_t *)&uart3_rx_byte, 1);
-  HAL_UART_Receive_IT(&huart4, (uint8_t *)&uart4_rx_byte, 1);
 
   /* Send Beijing Time via USART3 */
   char time_msg[] = "Beijing Time: 2026-03-24 11:13:56\r\n";
   HAL_UART_Transmit(&huart3, (uint8_t *)time_msg, strlen(time_msg), 100);
 
   while (1) {
-    if (uart2_line_complete) {
+    /* 雷达避障测试逻辑 (优先级高于巡线) */
+    if (radar_test_state != RADAR_TEST_IDLE) {
+      if (radar_test_state == RADAR_TEST_TURN_LEFT_30) {
+        Dcar_SendRot(0.0f, 0.0f, -45.0f, 20.0f); // 左转 45
+        motion_done = 0;
+        radar_test_state = RADAR_TEST_WAIT_LEFT_DONE;
+      } else if (radar_test_state == RADAR_TEST_WAIT_LEFT_DONE) {
+        if (motion_done) {
+          radar_parsing_enabled = 1;
+          sample_count = 0;
+          radar_test_state = RADAR_TEST_SAMPLING_LEFT;
+          motion_done = 0;
+        }
+      } else if (radar_test_state == RADAR_TEST_SAMPLING_LEFT) {
+        if (radar_data_ready) {
+          radar_data_ready = 0;
+          // 处理无效数据 (距离和角度均为0则视为1.0m)
+          float current_dist = radar_distance;
+          if (radar_distance == 0.0f && radar_angle == 0.0f) {
+            current_dist = 1.0f;
+          }
+          radar_samples[sample_count++] = current_dist;
+
+          if (sample_count >= 10) {
+            // 找到最大最小值并剔除
+            float max_v = radar_samples[0], min_v = radar_samples[0], sum_v = 0;
+            for (int i = 0; i < 10; i++) {
+              if (radar_samples[i] > max_v) max_v = radar_samples[i];
+              if (radar_samples[i] < min_v) min_v = radar_samples[i];
+              sum_v += radar_samples[i];
+            }
+            left_avg_dist = (sum_v - max_v - min_v) / 8.0f;
+            radar_parsing_enabled = 0;
+            radar_test_state = RADAR_TEST_TURN_RIGHT_60;
+          }
+        }
+      } else if (radar_test_state == RADAR_TEST_TURN_RIGHT_60) {
+        Dcar_SendRot(0.0f, 0.0f, 90.0f, 20.0f); // 右转 90 (到达相对原位 +45)
+        motion_done = 0;
+        radar_test_state = RADAR_TEST_WAIT_RIGHT_DONE;
+      } else if (radar_test_state == RADAR_TEST_WAIT_RIGHT_DONE) {
+        if (motion_done) {
+          radar_parsing_enabled = 1;
+          sample_count = 0;
+          radar_test_state = RADAR_TEST_SAMPLING_RIGHT;
+          motion_done = 0;
+        }
+      } else if (radar_test_state == RADAR_TEST_SAMPLING_RIGHT) {
+        if (radar_data_ready) {
+          radar_data_ready = 0;
+          // 处理无效数据
+          float current_dist = radar_distance;
+          if (radar_distance == 0.0f && radar_angle == 0.0f) {
+            current_dist = 1.0f;
+          }
+          radar_samples[sample_count++] = current_dist;
+
+          if (sample_count >= 10) {
+            float max_v = radar_samples[0], min_v = radar_samples[0], sum_v = 0;
+            for (int i = 0; i < 10; i++) {
+              if (radar_samples[i] > max_v) max_v = radar_samples[i];
+              if (radar_samples[i] < min_v) min_v = radar_samples[i];
+              sum_v += radar_samples[i];
+            }
+            right_avg_dist = (sum_v - max_v - min_v) / 8.0f;
+            radar_parsing_enabled = 0;
+            radar_test_state = RADAR_TEST_TURN_BACK_30;
+          }
+        }
+      } else if (radar_test_state == RADAR_TEST_TURN_BACK_30) {
+        Dcar_SendRot(0.0f, 0.0f, -45.0f, 20.0f); // 回到原位 (左转 45)
+        motion_done = 0;
+        radar_test_state = RADAR_TEST_COMPARE;
+      } else if (radar_test_state == RADAR_TEST_COMPARE) {
+        if (motion_done) {
+          motion_done = 0;
+          if (right_avg_dist > left_avg_dist) {
+            // 右边空间大，LED0 长亮 (RESET 为亮)
+            HAL_GPIO_WritePin(LED0_GPIO_Port, LED0_Pin, GPIO_PIN_RESET);
+          }
+          radar_test_state = RADAR_TEST_DONE;
+        }
+      } else if (radar_test_state == RADAR_TEST_DONE) {
+        // 左边空间大或相等时，LED1秒闪烁
+        if (left_avg_dist >= right_avg_dist) {
+          if (HAL_GetTick() - last_blink_tick >= 1000) {
+            HAL_GPIO_TogglePin(LED0_GPIO_Port, LED0_Pin);
+            last_blink_tick = HAL_GetTick();
+          }
+        }
+      }
+    }
+
+    /* 只有在 RADAR_TEST_IDLE 状态下才处理摄像头指令 */
+    if (radar_test_state == RADAR_TEST_IDLE && uart2_line_complete) {
       // 只有在空闲或完成锁定时才响指令
       if (move_seq_state == SEQ_IDLE || move_seq_state == SEQ_DONE) {
         int vx_int, vy_int, w_int;
@@ -293,7 +397,7 @@ void MX_USART2_UART_Init(void) {
 
 void MX_USART3_UART_Init(void) {
   huart3.Instance = USART3;
-  huart3.Init.BaudRate = 9600;
+  huart3.Init.BaudRate = 115200;
   huart3.Init.WordLength = UART_WORDLENGTH_8B;
   huart3.Init.StopBits = UART_STOPBITS_1;
   huart3.Init.Parity = UART_PARITY_NONE;
@@ -301,19 +405,6 @@ void MX_USART3_UART_Init(void) {
   huart3.Init.HwFlowCtl = UART_HWCONTROL_NONE;
   huart3.Init.OverSampling = UART_OVERSAMPLING_16;
   if (HAL_UART_Init(&huart3) != HAL_OK)
-    Error_Handler();
-}
-
-void MX_UART4_Init(void) {
-  huart4.Instance = UART4;
-  huart4.Init.BaudRate = 115200;
-  huart4.Init.WordLength = UART_WORDLENGTH_8B;
-  huart4.Init.StopBits = UART_STOPBITS_1;
-  huart4.Init.Parity = UART_PARITY_NONE;
-  huart4.Init.Mode = UART_MODE_TX_RX;
-  huart4.Init.HwFlowCtl = UART_HWCONTROL_NONE;
-  huart4.Init.OverSampling = UART_OVERSAMPLING_16;
-  if (HAL_UART_Init(&huart4) != HAL_OK)
     Error_Handler();
 }
 
@@ -355,18 +446,6 @@ void HAL_UART_MspInit(UART_HandleTypeDef *huart) {
     HAL_GPIO_Init(GPIOB, &GPIO_InitStruct);
     HAL_NVIC_SetPriority(USART3_IRQn, 0, 0);
     HAL_NVIC_EnableIRQ(USART3_IRQn);
-  } else if (huart->Instance == UART4) {
-    __HAL_RCC_UART4_CLK_ENABLE();
-    __HAL_RCC_GPIOC_CLK_ENABLE();
-    GPIO_InitStruct.Pin = GPIO_PIN_10;
-    GPIO_InitStruct.Mode = GPIO_MODE_AF_PP;
-    GPIO_InitStruct.Speed = GPIO_SPEED_FREQ_HIGH;
-    HAL_GPIO_Init(GPIOC, &GPIO_InitStruct);
-    GPIO_InitStruct.Pin = GPIO_PIN_11;
-    GPIO_InitStruct.Mode = GPIO_MODE_INPUT;
-    HAL_GPIO_Init(GPIOC, &GPIO_InitStruct);
-    HAL_NVIC_SetPriority(UART4_IRQn, 0, 0);
-    HAL_NVIC_EnableIRQ(UART4_IRQn);
   }
 }
 
@@ -397,46 +476,40 @@ void HAL_UART_RxCpltCallback(UART_HandleTypeDef *huart) {
     }
     HAL_UART_Receive_IT(&huart1, (uint8_t *)&uart1_rx_byte, 1);
   } else if (huart->Instance == USART3) {
-    if (uart3_rx_byte == '\n' || uart3_rx_byte == '\r') {
-      if (uart3_rx_idx > 0) {
-        uart3_rx_buf[uart3_rx_idx] = '\0';
-        uart3_line_complete = 1;
+    if (radar_parsing_enabled) {
+      uart3_rx_buf[uart3_rx_idx++] = uart3_rx_byte;
+
+      // 状态机解析雷达协议
+      if (uart3_rx_idx == 1 && uart3_rx_buf[0] != 0xAA) {
+        uart3_rx_idx = 0;
+      } else if (uart3_rx_idx == 2 && uart3_rx_buf[1] != 0x55) {
+        uart3_rx_idx = 0;
+      } else if (uart3_rx_idx >= RADAR_FRAME_LEN) {
+        // 检查固定命令位 06 A2
+        if (uart3_rx_buf[2] == 0x06 && uart3_rx_buf[3] == 0xA2) {
+          // 计算校验和 (前12字节之和)
+          uint8_t sum = 0;
+          for (int i = 0; i < 12; i++) {
+            sum += uart3_rx_buf[i];
+          }
+
+          if (sum == uart3_rx_buf[12]) {
+            // 解析数据 (小端序)
+            uint16_t dist_raw = uart3_rx_buf[6] | (uart3_rx_buf[7] << 8);
+            uint16_t angle_raw = uart3_rx_buf[8] | (uart3_rx_buf[9] << 8);
+
+            radar_distance = dist_raw * 0.01f;
+            radar_angle = (int16_t)angle_raw * 0.01f; // 角度可能有正负
+            radar_data_ready = 1;
+          }
+        }
         uart3_rx_idx = 0;
       }
-    } else if (uart3_rx_idx < UART3_BUF_SIZE - 1) {
-      uart3_rx_buf[uart3_rx_idx++] = uart3_rx_byte;
+    } else {
+      // 未开启解析时
+      uart3_rx_idx = 0;
     }
     HAL_UART_Receive_IT(&huart3, (uint8_t *)&uart3_rx_byte, 1);
-  } else if (huart->Instance == UART4) {
-    uart4_rx_buf[uart4_rx_idx++] = uart4_rx_byte;
-
-    // 状态机解析雷达协议
-    if (uart4_rx_idx == 1 && uart4_rx_buf[0] != 0xAA) {
-      uart4_rx_idx = 0;
-    } else if (uart4_rx_idx == 2 && uart4_rx_buf[1] != 0x55) {
-      uart4_rx_idx = 0;
-    } else if (uart4_rx_idx >= RADAR_FRAME_LEN) {
-      // 检查固定命令位 06 A2
-      if (uart4_rx_buf[2] == 0x06 && uart4_rx_buf[3] == 0xA2) {
-        // 计算校验和 (前12字节之和)
-        uint8_t sum = 0;
-        for (int i = 0; i < 12; i++) {
-          sum += uart4_rx_buf[i];
-        }
-
-        if (sum == uart4_rx_buf[12]) {
-          // 解析数据 (小端序)
-          uint16_t dist_raw = uart4_rx_buf[6] | (uart4_rx_buf[7] << 8);
-          uint16_t angle_raw = uart4_rx_buf[8] | (uart4_rx_buf[9] << 8);
-
-          radar_distance = dist_raw * 0.01f;
-          radar_angle = (int16_t)angle_raw * 0.01f; // 角度可能有正负
-          radar_data_ready = 1;
-        }
-      }
-      uart4_rx_idx = 0;
-    }
-    HAL_UART_Receive_IT(&huart4, (uint8_t *)&uart4_rx_byte, 1);
   }
 }
 
