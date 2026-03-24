@@ -69,9 +69,11 @@ typedef enum {
   RADAR_TEST_IDLE,
   RADAR_TEST_TURN_LEFT_30,
   RADAR_TEST_WAIT_LEFT_DONE,
+  RADAR_TEST_DELAY_LEFT,
   RADAR_TEST_SAMPLING_LEFT,
   RADAR_TEST_TURN_RIGHT_60,
   RADAR_TEST_WAIT_RIGHT_DONE,
+  RADAR_TEST_DELAY_RIGHT,
   RADAR_TEST_SAMPLING_RIGHT,
   RADAR_TEST_TURN_BACK_30,
   RADAR_TEST_COMPARE,
@@ -83,6 +85,7 @@ float left_avg_dist = 0.0f;
 float right_avg_dist = 0.0f;
 float radar_samples[10];
 uint8_t sample_count = 0;
+uint32_t delay_start_tick = 0;
 uint32_t last_blink_tick = 0;
 
 uint8_t stop_cmd_count = 0;
@@ -95,6 +98,18 @@ static void MX_GPIO_Init(void);
 void MX_USART1_UART_Init(void);
 void MX_USART2_UART_Init(void);
 void MX_USART3_UART_Init(void);
+
+static void bubble_sort(float arr[], int n) {
+  for (int i = 0; i < n - 1; i++) {
+    for (int j = 0; j < n - i - 1; j++) {
+      if (arr[j] > arr[j + 1]) {
+        float temp = arr[j];
+        arr[j] = arr[j + 1];
+        arr[j + 1] = temp;
+      }
+    }
+  }
+}
 
 int main(void) {
   HAL_Init();
@@ -121,32 +136,29 @@ int main(void) {
         radar_test_state = RADAR_TEST_WAIT_LEFT_DONE;
       } else if (radar_test_state == RADAR_TEST_WAIT_LEFT_DONE) {
         if (motion_done) {
+          motion_done = 0;
+          delay_start_tick = HAL_GetTick();
+          radar_test_state = RADAR_TEST_DELAY_LEFT;
+        }
+      } else if (radar_test_state == RADAR_TEST_DELAY_LEFT) {
+        if (HAL_GetTick() - delay_start_tick >= 500) {
           radar_parsing_enabled = 1;
           sample_count = 0;
           radar_test_state = RADAR_TEST_SAMPLING_LEFT;
-          motion_done = 0;
         }
       } else if (radar_test_state == RADAR_TEST_SAMPLING_LEFT) {
         if (radar_data_ready) {
           radar_data_ready = 0;
-          // 处理无效数据 (距离和角度均为0则视为1.0m)
-          float current_dist = radar_distance;
-          if (radar_distance == 0.0f && radar_angle == 0.0f) {
-            current_dist = 1.0f;
-          }
-          radar_samples[sample_count++] = current_dist;
-
-          if (sample_count >= 10) {
-            // 找到最大最小值并剔除
-            float max_v = radar_samples[0], min_v = radar_samples[0], sum_v = 0;
-            for (int i = 0; i < 10; i++) {
-              if (radar_samples[i] > max_v) max_v = radar_samples[i];
-              if (radar_samples[i] < min_v) min_v = radar_samples[i];
-              sum_v += radar_samples[i];
+          // 丢弃无效数据 (距离和角度均为0)
+          if (radar_distance != 0.0f || radar_angle != 0.0f) {
+            radar_samples[sample_count++] = radar_distance;
+            if (sample_count >= 10) {
+              // 计算中位数
+              bubble_sort(radar_samples, 10);
+              left_avg_dist = (radar_samples[4] + radar_samples[5]) / 2.0f;
+              radar_parsing_enabled = 0;
+              radar_test_state = RADAR_TEST_TURN_RIGHT_60;
             }
-            left_avg_dist = (sum_v - max_v - min_v) / 8.0f;
-            radar_parsing_enabled = 0;
-            radar_test_state = RADAR_TEST_TURN_RIGHT_60;
           }
         }
       } else if (radar_test_state == RADAR_TEST_TURN_RIGHT_60) {
@@ -155,31 +167,28 @@ int main(void) {
         radar_test_state = RADAR_TEST_WAIT_RIGHT_DONE;
       } else if (radar_test_state == RADAR_TEST_WAIT_RIGHT_DONE) {
         if (motion_done) {
+          motion_done = 0;
+          delay_start_tick = HAL_GetTick();
+          radar_test_state = RADAR_TEST_DELAY_RIGHT;
+        }
+      } else if (radar_test_state == RADAR_TEST_DELAY_RIGHT) {
+        if (HAL_GetTick() - delay_start_tick >= 500) {
           radar_parsing_enabled = 1;
           sample_count = 0;
           radar_test_state = RADAR_TEST_SAMPLING_RIGHT;
-          motion_done = 0;
         }
       } else if (radar_test_state == RADAR_TEST_SAMPLING_RIGHT) {
         if (radar_data_ready) {
           radar_data_ready = 0;
-          // 处理无效数据
-          float current_dist = radar_distance;
-          if (radar_distance == 0.0f && radar_angle == 0.0f) {
-            current_dist = 1.0f;
-          }
-          radar_samples[sample_count++] = current_dist;
-
-          if (sample_count >= 10) {
-            float max_v = radar_samples[0], min_v = radar_samples[0], sum_v = 0;
-            for (int i = 0; i < 10; i++) {
-              if (radar_samples[i] > max_v) max_v = radar_samples[i];
-              if (radar_samples[i] < min_v) min_v = radar_samples[i];
-              sum_v += radar_samples[i];
+          // 丢弃无效数据
+          if (radar_distance != 0.0f || radar_angle != 0.0f) {
+            radar_samples[sample_count++] = radar_distance;
+            if (sample_count >= 10) {
+              bubble_sort(radar_samples, 10);
+              right_avg_dist = (radar_samples[4] + radar_samples[5]) / 2.0f;
+              radar_parsing_enabled = 0;
+              radar_test_state = RADAR_TEST_TURN_BACK_30;
             }
-            right_avg_dist = (sum_v - max_v - min_v) / 8.0f;
-            radar_parsing_enabled = 0;
-            radar_test_state = RADAR_TEST_TURN_BACK_30;
           }
         }
       } else if (radar_test_state == RADAR_TEST_TURN_BACK_30) {
