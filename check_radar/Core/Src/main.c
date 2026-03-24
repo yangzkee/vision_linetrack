@@ -14,6 +14,7 @@
 /* Private variables ---------------------------------------------------------*/
 UART_HandleTypeDef huart1;
 UART_HandleTypeDef huart2;
+UART_HandleTypeDef huart3;
 
 /* UART2 Receive Buffer (from Maix) */
 #define UART2_BUF_SIZE 128
@@ -30,6 +31,13 @@ uint8_t uart1_rx_idx = 0;
 uint8_t uart1_rx_byte = 0;
 volatile uint8_t uart1_frame_ready = 0;
 volatile uint8_t motion_done = 0;
+
+/* UART3 Receive Buffer (from LoRa) */
+#define UART3_BUF_SIZE 128
+uint8_t uart3_rx_buf[UART3_BUF_SIZE];
+uint8_t uart3_rx_idx = 0;
+uint8_t uart3_rx_byte = 0;
+volatile uint8_t uart3_line_complete = 0;
 
 /* Control States */
 typedef enum { ODOM_IDLE, ODOM_REQUESTED, ODOM_DONE } OdomTaskState_t;
@@ -63,6 +71,7 @@ void SystemClock_Config(void);
 static void MX_GPIO_Init(void);
 void MX_USART1_UART_Init(void);
 void MX_USART2_UART_Init(void);
+void MX_USART3_UART_Init(void);
 
 int main(void) {
   HAL_Init();
@@ -70,9 +79,15 @@ int main(void) {
   MX_GPIO_Init();
   MX_USART1_UART_Init();
   MX_USART2_UART_Init();
+  MX_USART3_UART_Init();
 
   HAL_UART_Receive_IT(&huart1, (uint8_t *)&uart1_rx_byte, 1);
   HAL_UART_Receive_IT(&huart2, (uint8_t *)&uart2_rx_byte, 1);
+  HAL_UART_Receive_IT(&huart3, (uint8_t *)&uart3_rx_byte, 1);
+
+  /* Send Beijing Time via USART3 */
+  char time_msg[] = "Beijing Time: 2026-03-24 11:13:56\r\n";
+  HAL_UART_Transmit(&huart3, (uint8_t *)time_msg, strlen(time_msg), 100);
 
   while (1) {
     if (uart2_line_complete) {
@@ -263,6 +278,19 @@ void MX_USART2_UART_Init(void) {
     Error_Handler();
 }
 
+void MX_USART3_UART_Init(void) {
+  huart3.Instance = USART3;
+  huart3.Init.BaudRate = 9600;
+  huart3.Init.WordLength = UART_WORDLENGTH_8B;
+  huart3.Init.StopBits = UART_STOPBITS_1;
+  huart3.Init.Parity = UART_PARITY_NONE;
+  huart3.Init.Mode = UART_MODE_TX_RX;
+  huart3.Init.HwFlowCtl = UART_HWCONTROL_NONE;
+  huart3.Init.OverSampling = UART_OVERSAMPLING_16;
+  if (HAL_UART_Init(&huart3) != HAL_OK)
+    Error_Handler();
+}
+
 void HAL_UART_MspInit(UART_HandleTypeDef *huart) {
   GPIO_InitTypeDef GPIO_InitStruct = {0};
   if (huart->Instance == USART1) {
@@ -289,6 +317,18 @@ void HAL_UART_MspInit(UART_HandleTypeDef *huart) {
     HAL_GPIO_Init(GPIOA, &GPIO_InitStruct);
     HAL_NVIC_SetPriority(USART2_IRQn, 0, 0);
     HAL_NVIC_EnableIRQ(USART2_IRQn);
+  } else if (huart->Instance == USART3) {
+    __HAL_RCC_USART3_CLK_ENABLE();
+    __HAL_RCC_GPIOB_CLK_ENABLE();
+    GPIO_InitStruct.Pin = GPIO_PIN_10;
+    GPIO_InitStruct.Mode = GPIO_MODE_AF_PP;
+    GPIO_InitStruct.Speed = GPIO_SPEED_FREQ_HIGH;
+    HAL_GPIO_Init(GPIOB, &GPIO_InitStruct);
+    GPIO_InitStruct.Pin = GPIO_PIN_11;
+    GPIO_InitStruct.Mode = GPIO_MODE_INPUT;
+    HAL_GPIO_Init(GPIOB, &GPIO_InitStruct);
+    HAL_NVIC_SetPriority(USART3_IRQn, 0, 0);
+    HAL_NVIC_EnableIRQ(USART3_IRQn);
   }
 }
 
@@ -318,6 +358,17 @@ void HAL_UART_RxCpltCallback(UART_HandleTypeDef *huart) {
       uart1_rx_idx = 0;
     }
     HAL_UART_Receive_IT(&huart1, (uint8_t *)&uart1_rx_byte, 1);
+  } else if (huart->Instance == USART3) {
+    if (uart3_rx_byte == '\n' || uart3_rx_byte == '\r') {
+      if (uart3_rx_idx > 0) {
+        uart3_rx_buf[uart3_rx_idx] = '\0';
+        uart3_line_complete = 1;
+        uart3_rx_idx = 0;
+      }
+    } else if (uart3_rx_idx < UART3_BUF_SIZE - 1) {
+      uart3_rx_buf[uart3_rx_idx++] = uart3_rx_byte;
+    }
+    HAL_UART_Receive_IT(&huart3, (uint8_t *)&uart3_rx_byte, 1);
   }
 }
 
