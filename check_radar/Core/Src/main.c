@@ -15,6 +15,7 @@
 UART_HandleTypeDef huart1;
 UART_HandleTypeDef huart2;
 UART_HandleTypeDef huart3;
+UART_HandleTypeDef huart4;
 
 /* UART2 Receive Buffer (from Maix) */
 #define UART2_BUF_SIZE 128
@@ -38,6 +39,15 @@ uint8_t uart3_rx_buf[UART3_BUF_SIZE];
 uint8_t uart3_rx_idx = 0;
 uint8_t uart3_rx_byte = 0;
 volatile uint8_t uart3_line_complete = 0;
+
+/* UART4 Receive Buffer (from Radar) */
+#define RADAR_FRAME_LEN 14
+uint8_t uart4_rx_buf[64];
+uint8_t uart4_rx_idx = 0;
+uint8_t uart4_rx_byte = 0;
+float radar_distance = 0.0f;
+float radar_angle = 0.0f;
+volatile uint8_t radar_data_ready = 0;
 
 /* Control States */
 typedef enum { ODOM_IDLE, ODOM_REQUESTED, ODOM_DONE } OdomTaskState_t;
@@ -72,6 +82,7 @@ static void MX_GPIO_Init(void);
 void MX_USART1_UART_Init(void);
 void MX_USART2_UART_Init(void);
 void MX_USART3_UART_Init(void);
+void MX_UART4_Init(void);
 
 int main(void) {
   HAL_Init();
@@ -80,10 +91,12 @@ int main(void) {
   MX_USART1_UART_Init();
   MX_USART2_UART_Init();
   MX_USART3_UART_Init();
+  MX_UART4_Init();
 
   HAL_UART_Receive_IT(&huart1, (uint8_t *)&uart1_rx_byte, 1);
   HAL_UART_Receive_IT(&huart2, (uint8_t *)&uart2_rx_byte, 1);
   HAL_UART_Receive_IT(&huart3, (uint8_t *)&uart3_rx_byte, 1);
+  HAL_UART_Receive_IT(&huart4, (uint8_t *)&uart4_rx_byte, 1);
 
   /* Send Beijing Time via USART3 */
   char time_msg[] = "Beijing Time: 2026-03-24 11:13:56\r\n";
@@ -291,6 +304,19 @@ void MX_USART3_UART_Init(void) {
     Error_Handler();
 }
 
+void MX_UART4_Init(void) {
+  huart4.Instance = UART4;
+  huart4.Init.BaudRate = 115200;
+  huart4.Init.WordLength = UART_WORDLENGTH_8B;
+  huart4.Init.StopBits = UART_STOPBITS_1;
+  huart4.Init.Parity = UART_PARITY_NONE;
+  huart4.Init.Mode = UART_MODE_TX_RX;
+  huart4.Init.HwFlowCtl = UART_HWCONTROL_NONE;
+  huart4.Init.OverSampling = UART_OVERSAMPLING_16;
+  if (HAL_UART_Init(&huart4) != HAL_OK)
+    Error_Handler();
+}
+
 void HAL_UART_MspInit(UART_HandleTypeDef *huart) {
   GPIO_InitTypeDef GPIO_InitStruct = {0};
   if (huart->Instance == USART1) {
@@ -329,6 +355,18 @@ void HAL_UART_MspInit(UART_HandleTypeDef *huart) {
     HAL_GPIO_Init(GPIOB, &GPIO_InitStruct);
     HAL_NVIC_SetPriority(USART3_IRQn, 0, 0);
     HAL_NVIC_EnableIRQ(USART3_IRQn);
+  } else if (huart->Instance == UART4) {
+    __HAL_RCC_UART4_CLK_ENABLE();
+    __HAL_RCC_GPIOC_CLK_ENABLE();
+    GPIO_InitStruct.Pin = GPIO_PIN_10;
+    GPIO_InitStruct.Mode = GPIO_MODE_AF_PP;
+    GPIO_InitStruct.Speed = GPIO_SPEED_FREQ_HIGH;
+    HAL_GPIO_Init(GPIOC, &GPIO_InitStruct);
+    GPIO_InitStruct.Pin = GPIO_PIN_11;
+    GPIO_InitStruct.Mode = GPIO_MODE_INPUT;
+    HAL_GPIO_Init(GPIOC, &GPIO_InitStruct);
+    HAL_NVIC_SetPriority(UART4_IRQn, 0, 0);
+    HAL_NVIC_EnableIRQ(UART4_IRQn);
   }
 }
 
@@ -369,6 +407,36 @@ void HAL_UART_RxCpltCallback(UART_HandleTypeDef *huart) {
       uart3_rx_buf[uart3_rx_idx++] = uart3_rx_byte;
     }
     HAL_UART_Receive_IT(&huart3, (uint8_t *)&uart3_rx_byte, 1);
+  } else if (huart->Instance == UART4) {
+    uart4_rx_buf[uart4_rx_idx++] = uart4_rx_byte;
+
+    // 状态机解析雷达协议
+    if (uart4_rx_idx == 1 && uart4_rx_buf[0] != 0xAA) {
+      uart4_rx_idx = 0;
+    } else if (uart4_rx_idx == 2 && uart4_rx_buf[1] != 0x55) {
+      uart4_rx_idx = 0;
+    } else if (uart4_rx_idx >= RADAR_FRAME_LEN) {
+      // 检查固定命令位 06 A2
+      if (uart4_rx_buf[2] == 0x06 && uart4_rx_buf[3] == 0xA2) {
+        // 计算校验和 (前12字节之和)
+        uint8_t sum = 0;
+        for (int i = 0; i < 12; i++) {
+          sum += uart4_rx_buf[i];
+        }
+
+        if (sum == uart4_rx_buf[12]) {
+          // 解析数据 (小端序)
+          uint16_t dist_raw = uart4_rx_buf[6] | (uart4_rx_buf[7] << 8);
+          uint16_t angle_raw = uart4_rx_buf[8] | (uart4_rx_buf[9] << 8);
+
+          radar_distance = dist_raw * 0.01f;
+          radar_angle = (int16_t)angle_raw * 0.01f; // 角度可能有正负
+          radar_data_ready = 1;
+        }
+      }
+      uart4_rx_idx = 0;
+    }
+    HAL_UART_Receive_IT(&huart4, (uint8_t *)&uart4_rx_byte, 1);
   }
 }
 
