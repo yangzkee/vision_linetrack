@@ -103,8 +103,10 @@ int main(void) {
     /* 执行雷达扫描状态轮询 (内部带IDLE速退) */
     Radar_UpdateObstacleScan();
 
-    /* 只有在非扫描期间才解析摄像头指令 */
-    if (Radar_GetScanState() == RADAR_SCAN_IDLE && uart2_line_complete) {
+    /* 只有在非扫描期间（空闲或已完成扫描）才解析摄像头指令 */
+    if ((Radar_GetScanState() == RADAR_SCAN_IDLE ||
+         Radar_GetScanState() == RADAR_SCAN_DONE) &&
+        uart2_line_complete) {
       // 只有在空闲或完成锁定时才响指令
       if (move_seq_state == SEQ_IDLE || move_seq_state == SEQ_DONE) {
         int vx_int, vy_int, w_int;
@@ -177,21 +179,39 @@ int main(void) {
     /* 第6个弯道的决策：扫描完成后，根据距离选择路线 */
     if (move_seq_state == SEQ_SPECIAL6_SCANNING &&
         Radar_GetScanState() == RADAR_SCAN_DONE) {
-      if (Radar_GetLeftDist() < Radar_GetRightDist()) {
-        /* 左边近，选择路线 A：右移60 -> 前行70 -> 左移60 */
-        Dcar_SendPos(0.6f, 0.0f, 0.0f, 20.0f);
-        move_seq_state = SEQ_SPECIAL6_ROUTE_A_STEP1;
-        motion_done = 0;
+      // 优先逻辑：比较 0 的次数
+      if (Radar_GetLeftZeroCount() >= 10 || Radar_GetRightZeroCount() >= 10) {
+        if (Radar_GetLeftZeroCount() > Radar_GetRightZeroCount()) {
+          /* 左边 0 更多，前方更空旷，选择路线 B：左移平避障 */
+          Dcar_SendPos(-0.6f, 0.0f, 0.0f, 20.0f);
+          move_seq_state = SEQ_SPECIAL6_ROUTE_B_STEP1;
+          motion_done = 0;
+        } else {
+          /* 右边 0 更多（或相等且都不为0），选择路线 A：右移平避障 */
+          Dcar_SendPos(0.6f, 0.0f, 0.0f, 20.0f);
+          move_seq_state = SEQ_SPECIAL6_ROUTE_A_STEP1;
+          motion_done = 0;
+        }
       } else {
-        /* 右边近（或相等），选择路线 B：左移60 -> 前行70 -> 右移60 */
-        Dcar_SendPos(-0.6f, 0.0f, 0.0f, 20.0f);
-        move_seq_state = SEQ_SPECIAL6_ROUTE_B_STEP1;
-        motion_done = 0;
+        // 次优逻辑：比较中位数距离
+        if (Radar_GetLeftDist() < Radar_GetRightDist()) {
+          /* 左边近，选择路线 A：右移60 -> 前行70 -> 左移60 */
+          Dcar_SendPos(0.6f, 0.0f, 0.0f, 20.0f);
+          move_seq_state = SEQ_SPECIAL6_ROUTE_A_STEP1;
+          motion_done = 0;
+        } else {
+          /* 右边近（或相等），选择路线 B：左移60 -> 前行70 -> 右移60 */
+          Dcar_SendPos(-0.6f, 0.0f, 0.0f, 20.0f);
+          move_seq_state = SEQ_SPECIAL6_ROUTE_B_STEP1;
+          motion_done = 0;
+        }
       }
     }
 
     /* 只有在非雷达扫描期间，才处理巡线序列的步进信号 */
-    if (Radar_GetScanState() == RADAR_SCAN_IDLE && motion_done) {
+    if ((Radar_GetScanState() == RADAR_SCAN_IDLE ||
+         Radar_GetScanState() == RADAR_SCAN_DONE) &&
+        motion_done) {
       motion_done = 0;
       if (move_seq_state == SEQ_SPECIAL_FORWARD) {
         // 直行完成，开始左转90度 (W=-90)
@@ -244,9 +264,10 @@ int main(void) {
         Dcar_SendPos(-0.6f, 0.0f, 0.0f, 20.0f);
         move_seq_state = SEQ_SPECIAL6_ROUTE_A_STEP3;
       } else if (move_seq_state == SEQ_SPECIAL6_ROUTE_A_STEP3) {
-        // 路线A 全部完成，恢复巡线
+        // 路线A 全部完成，恢复巡线并清除扫描状态
         move_seq_state = SEQ_IDLE;
         stop_cmd_count = 0;
+        Radar_Reset();
       } else if (move_seq_state == SEQ_SPECIAL6_ROUTE_B_STEP1) {
         // 路线B 第1步(左移)完成，开始第2步(前行70)
         Dcar_SendPos(0.0f, 0.7f, 0.0f, 20.0f);
@@ -256,9 +277,10 @@ int main(void) {
         Dcar_SendPos(0.6f, 0.0f, 0.0f, 20.0f);
         move_seq_state = SEQ_SPECIAL6_ROUTE_B_STEP3;
       } else if (move_seq_state == SEQ_SPECIAL6_ROUTE_B_STEP3) {
-        // 路线B 全部完成，恢复巡线
+        // 路线B 全部完成，恢复巡线并清除扫描状态
         move_seq_state = SEQ_IDLE;
         stop_cmd_count = 0;
+        Radar_Reset();
       }
     }
 

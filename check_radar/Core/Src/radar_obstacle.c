@@ -13,6 +13,8 @@ extern volatile uint8_t radar_parsing_enabled;
 static RadarScanState_t radar_scan_state = RADAR_SCAN_IDLE;
 static float left_median_dist = 0.0f;
 static float right_median_dist = 0.0f;
+static uint8_t left_zero_count = 0;
+static uint8_t right_zero_count = 0;
 static float radar_samples[10];
 static uint8_t sample_count = 0;
 static uint32_t delay_start_tick = 0;
@@ -36,8 +38,21 @@ static void bubble_sort(float arr[], int n) {
  */
 void Radar_StartScan(void) {
   if (radar_scan_state == RADAR_SCAN_IDLE) {
+    left_zero_count = 0;
+    right_zero_count = 0;
+    left_median_dist = 0.0f;
+    right_median_dist = 0.0f;
     radar_scan_state = RADAR_SCAN_TURN_LEFT_45;
   }
+}
+
+/**
+ * @brief 恢复空闲状态
+ */
+void Radar_Reset(void) {
+  radar_scan_state = RADAR_SCAN_IDLE;
+  left_zero_count = 0;
+  right_zero_count = 0;
 }
 
 /**
@@ -50,6 +65,8 @@ RadarScanState_t Radar_GetScanState(void) { return radar_scan_state; }
  */
 float Radar_GetLeftDist(void) { return left_median_dist; }
 float Radar_GetRightDist(void) { return right_median_dist; }
+uint8_t Radar_GetLeftZeroCount(void) { return left_zero_count; }
+uint8_t Radar_GetRightZeroCount(void) { return right_zero_count; }
 
 /**
  * @brief 状态机执行逻辑 (应在while(1)中持续轮询)
@@ -84,7 +101,14 @@ void Radar_UpdateObstacleScan(void) {
   else if (radar_scan_state == RADAR_SCAN_SAMPLING_LEFT) {
     if (radar_data_ready) {
       radar_data_ready = 0;
-      if (radar_distance != 0.0f || radar_angle != 0.0f) {
+      if (radar_distance == 0.0f) {
+        left_zero_count++;
+        if (left_zero_count >= 10) {
+          left_median_dist = 5.0f; // 10次都是0，视为前方无障碍
+          radar_parsing_enabled = 0;
+          radar_scan_state = RADAR_SCAN_TURN_RIGHT_90;
+        }
+      } else {
         radar_samples[sample_count++] = radar_distance;
         if (sample_count >= 10) {
           bubble_sort(radar_samples, 10);
@@ -121,7 +145,14 @@ void Radar_UpdateObstacleScan(void) {
   else if (radar_scan_state == RADAR_SCAN_SAMPLING_RIGHT) {
     if (radar_data_ready) {
       radar_data_ready = 0;
-      if (radar_distance != 0.0f || radar_angle != 0.0f) {
+      if (radar_distance == 0.0f) {
+        right_zero_count++;
+        if (right_zero_count >= 10) {
+          right_median_dist = 5.0f; // 10次都是0，视为前方无障碍
+          radar_parsing_enabled = 0;
+          radar_scan_state = RADAR_SCAN_TURN_BACK_45;
+        }
+      } else {
         radar_samples[sample_count++] = radar_distance;
         if (sample_count >= 10) {
           bubble_sort(radar_samples, 10);

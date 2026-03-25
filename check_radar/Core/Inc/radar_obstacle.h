@@ -27,5 +27,8 @@ RadarScanState_t Radar_GetScanState(void);
 /* 获取扫描结果的距离数据 */
 float Radar_GetLeftDist(void);
 float Radar_GetRightDist(void);
+uint8_t Radar_GetLeftZeroCount(void);
+uint8_t Radar_GetRightZeroCount(void);
+void Radar_Reset(void);
 
 #endif /* __RADAR_OBSTACLE_H */
