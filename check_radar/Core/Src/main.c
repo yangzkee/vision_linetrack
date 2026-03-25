@@ -8,7 +8,6 @@
 /* USER CODE END Header */
 #include "main.h"
 #include "dcar_ctrl.h"
-#include "radar_obstacle.h"
 #include <stdio.h>
 #include <string.h>
 
@@ -62,26 +61,55 @@ typedef enum {
   SEQ_SPECIAL3_FORWARD1,
   SEQ_SPECIAL3_STRAFE_LEFT,
   SEQ_SPECIAL3_FORWARD2,
-  SEQ_SPECIAL3_STRAFE_RIGHT,
-  /* 第6个弯道相关的状态 */
-  SEQ_SPECIAL6_SCANNING,
-  SEQ_SPECIAL6_ROUTE_A_STEP1,
-  SEQ_SPECIAL6_ROUTE_A_STEP2,
-  SEQ_SPECIAL6_ROUTE_A_STEP3,
-  SEQ_SPECIAL6_ROUTE_B_STEP1,
-  SEQ_SPECIAL6_ROUTE_B_STEP2,
-  SEQ_SPECIAL6_ROUTE_B_STEP3
+  SEQ_SPECIAL3_STRAFE_RIGHT
 } MoveSequenceState_t;
 MoveSequenceState_t move_seq_state = SEQ_IDLE;
+
+typedef enum {
+  RADAR_TEST_IDLE,
+  RADAR_TEST_TURN_LEFT_30,
+  RADAR_TEST_WAIT_LEFT_DONE,
+  RADAR_TEST_DELAY_LEFT,
+  RADAR_TEST_SAMPLING_LEFT,
+  RADAR_TEST_TURN_RIGHT_60,
+  RADAR_TEST_WAIT_RIGHT_DONE,
+  RADAR_TEST_DELAY_RIGHT,
+  RADAR_TEST_SAMPLING_RIGHT,
+  RADAR_TEST_TURN_BACK_30,
+  RADAR_TEST_COMPARE,
+  RADAR_TEST_DONE
+} RadarTestState_t;
+RadarTestState_t radar_test_state = RADAR_TEST_TURN_LEFT_30;
+
+float left_median_dist = 0.0f;
+float right_median_dist = 0.0f;
+float radar_samples[10];
+uint8_t sample_count = 0;
+uint32_t delay_start_tick = 0;
+uint32_t last_blink_tick = 0;
+
 uint8_t stop_cmd_count = 0;
 uint16_t corner_count = 0;
 uint8_t was_blind_turning = 0;
 
+/* Function Prototypes */
 void SystemClock_Config(void);
 static void MX_GPIO_Init(void);
 void MX_USART1_UART_Init(void);
 void MX_USART2_UART_Init(void);
 void MX_USART3_UART_Init(void);
+
+static void bubble_sort(float arr[], int n) {
+  for (int i = 0; i < n - 1; i++) {
+    for (int j = 0; j < n - i - 1; j++) {
+      if (arr[j] > arr[j + 1]) {
+        float temp = arr[j];
+        arr[j] = arr[j + 1];
+        arr[j + 1] = temp;
+      }
+    }
+  }
+}
 
 int main(void) {
   HAL_Init();
@@ -100,11 +128,95 @@ int main(void) {
   HAL_UART_Transmit(&huart3, (uint8_t *)time_msg, strlen(time_msg), 100);
 
   while (1) {
-    /* 执行雷达扫描状态轮询 (内部带IDLE速退) */
-    Radar_UpdateObstacleScan();
+    /* 雷达避障测试逻辑 (优先级高于巡线) */
+    if (radar_test_state != RADAR_TEST_IDLE) {
+      if (radar_test_state == RADAR_TEST_TURN_LEFT_30) {
+        Dcar_SendRot(0.0f, 0.0f, -45.0f, 20.0f); // 左转 45
+        motion_done = 0;
+        radar_test_state = RADAR_TEST_WAIT_LEFT_DONE;
+      } else if (radar_test_state == RADAR_TEST_WAIT_LEFT_DONE) {
+        if (motion_done) {
+          motion_done = 0;
+          delay_start_tick = HAL_GetTick();
+          radar_test_state = RADAR_TEST_DELAY_LEFT;
+        }
+      } else if (radar_test_state == RADAR_TEST_DELAY_LEFT) {
+        if (HAL_GetTick() - delay_start_tick >= 500) {
+          radar_parsing_enabled = 1;
+          sample_count = 0;
+          radar_test_state = RADAR_TEST_SAMPLING_LEFT;
+        }
+      } else if (radar_test_state == RADAR_TEST_SAMPLING_LEFT) {
+        if (radar_data_ready) {
+          radar_data_ready = 0;
+          // 丢弃无效数据 (距离和角度均为0)
+          if (radar_distance != 0.0f || radar_angle != 0.0f) {
+            radar_samples[sample_count++] = radar_distance;
+            if (sample_count >= 10) {
+              // 计算中位数
+              bubble_sort(radar_samples, 10);
+              left_median_dist = (radar_samples[4] + radar_samples[5]) / 2.0f;
+              radar_parsing_enabled = 0;
+              radar_test_state = RADAR_TEST_TURN_RIGHT_60;
+            }
+          }
+        }
+      } else if (radar_test_state == RADAR_TEST_TURN_RIGHT_60) {
+        Dcar_SendRot(0.0f, 0.0f, 90.0f, 20.0f); // 右转 90 (到达相对原位 +45)
+        motion_done = 0;
+        radar_test_state = RADAR_TEST_WAIT_RIGHT_DONE;
+      } else if (radar_test_state == RADAR_TEST_WAIT_RIGHT_DONE) {
+        if (motion_done) {
+          motion_done = 0;
+          delay_start_tick = HAL_GetTick();
+          radar_test_state = RADAR_TEST_DELAY_RIGHT;
+        }
+      } else if (radar_test_state == RADAR_TEST_DELAY_RIGHT) {
+        if (HAL_GetTick() - delay_start_tick >= 500) {
+          radar_parsing_enabled = 1;
+          sample_count = 0;
+          radar_test_state = RADAR_TEST_SAMPLING_RIGHT;
+        }
+      } else if (radar_test_state == RADAR_TEST_SAMPLING_RIGHT) {
+        if (radar_data_ready) {
+          radar_data_ready = 0;
+          // 丢弃无效数据
+          if (radar_distance != 0.0f || radar_angle != 0.0f) {
+            radar_samples[sample_count++] = radar_distance;
+            if (sample_count >= 10) {
+              bubble_sort(radar_samples, 10);
+              right_median_dist = (radar_samples[4] + radar_samples[5]) / 2.0f;
+              radar_parsing_enabled = 0;
+              radar_test_state = RADAR_TEST_TURN_BACK_30;
+            }
+          }
+        }
+      } else if (radar_test_state == RADAR_TEST_TURN_BACK_30) {
+        Dcar_SendRot(0.0f, 0.0f, -45.0f, 20.0f); // 回到原位 (左转 45)
+        motion_done = 0;
+        radar_test_state = RADAR_TEST_COMPARE;
+      } else if (radar_test_state == RADAR_TEST_COMPARE) {
+        if (motion_done) {
+          motion_done = 0;
+          if (right_median_dist > left_median_dist) {
+            // 右边空间大，LED0 长亮 (RESET 为亮)
+            HAL_GPIO_WritePin(LED0_GPIO_Port, LED0_Pin, GPIO_PIN_RESET);
+          }
+          radar_test_state = RADAR_TEST_DONE;
+        }
+      } else if (radar_test_state == RADAR_TEST_DONE) {
+        // 左边空间大或相等时，LED1秒闪烁
+        if (left_median_dist >= right_median_dist) {
+          if (HAL_GetTick() - last_blink_tick >= 1000) {
+            HAL_GPIO_TogglePin(LED0_GPIO_Port, LED0_Pin);
+            last_blink_tick = HAL_GetTick();
+          }
+        }
+      }
+    }
 
-    /* 只有在非扫描期间才解析摄像头指令 */
-    if (Radar_GetScanState() == RADAR_SCAN_IDLE && uart2_line_complete) {
+    /* 只有在 RADAR_TEST_IDLE 状态下才处理摄像头指令 */
+    if (radar_test_state == RADAR_TEST_IDLE && uart2_line_complete) {
       // 只有在空闲或完成锁定时才响指令
       if (move_seq_state == SEQ_IDLE || move_seq_state == SEQ_DONE) {
         int vx_int, vy_int, w_int;
@@ -139,12 +251,6 @@ int main(void) {
                 move_seq_state = SEQ_SPECIAL3_TURN_RIGHT;
                 motion_done = 0;
               }
-
-              // 第6个直角弯：启动雷达探测并根据结果避障
-              if (corner_count == 6) {
-                Radar_StartScan();
-                move_seq_state = SEQ_SPECIAL6_SCANNING;
-              }
             }
           } else if (vy_int != 0) {
             // 只有当重新检测到前进速度（vy !=
@@ -174,24 +280,7 @@ int main(void) {
       uart2_line_complete = 0;
     }
 
-    /* 第6个弯道的决策：扫描完成后，根据距离选择路线 */
-    if (move_seq_state == SEQ_SPECIAL6_SCANNING &&
-        Radar_GetScanState() == RADAR_SCAN_DONE) {
-      if (Radar_GetLeftDist() < Radar_GetRightDist()) {
-        /* 左边近，选择路线 A：右移60 -> 前行70 -> 左移60 */
-        Dcar_SendPos(0.6f, 0.0f, 0.0f, 20.0f);
-        move_seq_state = SEQ_SPECIAL6_ROUTE_A_STEP1;
-        motion_done = 0;
-      } else {
-        /* 右边近（或相等），选择路线 B：左移60 -> 前行70 -> 右移60 */
-        Dcar_SendPos(-0.6f, 0.0f, 0.0f, 20.0f);
-        move_seq_state = SEQ_SPECIAL6_ROUTE_B_STEP1;
-        motion_done = 0;
-      }
-    }
-
-    /* 只有在非雷达扫描期间，才处理巡线序列的步进信号 */
-    if (Radar_GetScanState() == RADAR_SCAN_IDLE && motion_done) {
+    if (motion_done) {
       motion_done = 0;
       if (move_seq_state == SEQ_SPECIAL_FORWARD) {
         // 直行完成，开始左转90度 (W=-90)
@@ -231,32 +320,6 @@ int main(void) {
         move_seq_state = SEQ_SPECIAL3_STRAFE_RIGHT;
       } else if (move_seq_state == SEQ_SPECIAL3_STRAFE_RIGHT) {
         // 全部完成，恢复巡线
-        move_seq_state = SEQ_IDLE;
-        stop_cmd_count = 0;
-      }
-      /* 第6个弯道分步逻辑处理 */
-      else if (move_seq_state == SEQ_SPECIAL6_ROUTE_A_STEP1) {
-        // 路线A 第1步(右移)完成，开始第2步(前行70)
-        Dcar_SendPos(0.0f, 0.7f, 0.0f, 20.0f);
-        move_seq_state = SEQ_SPECIAL6_ROUTE_A_STEP2;
-      } else if (move_seq_state == SEQ_SPECIAL6_ROUTE_A_STEP2) {
-        // 路线A 第2步完成，开始第3步(左移60)
-        Dcar_SendPos(-0.6f, 0.0f, 0.0f, 20.0f);
-        move_seq_state = SEQ_SPECIAL6_ROUTE_A_STEP3;
-      } else if (move_seq_state == SEQ_SPECIAL6_ROUTE_A_STEP3) {
-        // 路线A 全部完成，恢复巡线
-        move_seq_state = SEQ_IDLE;
-        stop_cmd_count = 0;
-      } else if (move_seq_state == SEQ_SPECIAL6_ROUTE_B_STEP1) {
-        // 路线B 第1步(左移)完成，开始第2步(前行70)
-        Dcar_SendPos(0.0f, 0.7f, 0.0f, 20.0f);
-        move_seq_state = SEQ_SPECIAL6_ROUTE_B_STEP2;
-      } else if (move_seq_state == SEQ_SPECIAL6_ROUTE_B_STEP2) {
-        // 路线B 第2步完成，开始第3步(右移60)
-        Dcar_SendPos(0.6f, 0.0f, 0.0f, 20.0f);
-        move_seq_state = SEQ_SPECIAL6_ROUTE_B_STEP3;
-      } else if (move_seq_state == SEQ_SPECIAL6_ROUTE_B_STEP3) {
-        // 路线B 全部完成，恢复巡线
         move_seq_state = SEQ_IDLE;
         stop_cmd_count = 0;
       }
