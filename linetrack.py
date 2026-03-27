@@ -7,8 +7,8 @@ serial0 = uart.UART("/dev/ttyS0", 115200)
 # --- 麦轮控制参数 ---
 VY_STRAIGHT = 20.0  # 向前速度恒定为 20
 VY_CURVE = 20.0     # 弯道速度也设为 20
-ANGLE_THRESHOLD = 50 # 角度阈值，小于该值认为是对准直线
-KP_POS = 0.2
+ANGLE_THRESHOLD = 30 # 角度阈值，小于该值认为是对准直线
+KP_POS = 0.4
 KP_ROT = 0.4
 last_send_time = 0
 SEND_INTERVAL = 50  
@@ -37,6 +37,8 @@ turn_direction = 1
 approach_latch = 0    # 预警锁死倒计时，防止闪烁导致车头扭动
 backward_frames = 0   # 倒退帧计数器
 lost_line_count = 0   # 彻底丢失所有先线的帧计数器
+maze_curve_memory = 0 # 记录进入迷宫后，小车是否经历过长达0.5秒以上的大弧线(圆环)
+maze_index = 0        # 迷宫进入计数器
 
 cam = camera.Camera(320, 240)
 disp = display.Display()
@@ -116,6 +118,17 @@ while 1:
             if max(a.y1(), a.y2()) > 20: 
                 has_horizontal = True
 
+    # 1.5 迷宫记忆收集 (不再在这个实时环节强杀路口识别)
+    # 巧妙利用偏角区分圆弧！不再强制过滤色块特征，如果是弧线产生的误触，就让它进站投票判定。
+    global_theta_err = 0
+    if best_vertical:
+        global_theta_err = best_vertical.theta() - 180 if best_vertical.theta() > 90 else best_vertical.theta()
+        
+        # 只要偏角大于 10 度(非常敏感)，就认为当前正行驶在圆弧中，开始累积圆迷宫记忆
+        if abs(global_theta_err) > 10:
+            if flag_t == 1:
+                maze_curve_memory += 1
+
     # 可视化显示
     # 可视化调试
     if best_vertical:
@@ -124,10 +137,16 @@ while 1:
     img.draw_string(10, 10, "State:{} Flag:{} Param:{} Ahead:{}".format(state, flag_t, path_offset, has_ahead), image.COLOR_GREEN, scale=1.2)
     img.draw_string(10, 210, "L_W:{}".format(max_left_w), color=image.COLOR_GREEN)
     img.draw_string(170, 210, "R_W:{}".format(max_right_w), color=image.COLOR_BLUE)
-    if approaching_junction and post_turn_blind == 0:
-        approach_latch = 20 # 一旦看到，强制倒计时锁死0.5秒，防止闪烁！
+    if approaching_junction and post_turn_blind == 0 and flag_t != 0 and maze_curve_memory <= 10:
+        approach_latch = 20 # 仅在直线迷宫路口(flag!=0且无弧线记忆)时锁定，防止闪烁！
     if approach_latch > 0:
         img.draw_string(160, 10, "APPROACH LOCK!", color=image.COLOR_RED, scale=1.2)
+        
+    # --- 迷宫识别可视化 ---
+    if maze_curve_memory > 50:
+        img.draw_string(10, 40, "EXIT READY!", color=image.COLOR_RED, scale=1.5)
+    elif maze_curve_memory > 10:
+        img.draw_string(10, 40, "ROUND MAZE (Locked:{}s)".format(int((50-maze_curve_memory)*0.05)), color=image.COLOR_GREEN, scale=1.2)
         
     if has_left: img.draw_rect(0, 90, 160, 150, color=image.COLOR_GREEN, thickness=2)
     if has_right: img.draw_rect(160, 90, 160, 150, color=image.COLOR_BLUE, thickness=2)
@@ -156,10 +175,9 @@ while 1:
                 w = (best_vertical.theta() - 180 if best_vertical.theta() > 90 else best_vertical.theta()) * KP_ROT
                 
                 # 用户要求：一旦上半屏幕提前发现了粗横线，在抵达停车警戒线之前彻底锁死 vx=0
-                # 加入 approach_latch 锁死机制，彻底消灭视觉闪烁导致的锁死脱落和车头微小偏航！
+                # 取消 w 的锁定，允许小车靠视觉调整车头朝向
                 if approach_latch > 0:
                     vx = 0
-                    w = 0
                     
                 send_cmd(vx, vy, w)
                 
@@ -169,9 +187,16 @@ while 1:
                     if has_left and has_right and not has_ahead: will_turn = True # T字
                     elif has_left and not has_ahead: will_turn = True # 左拐角
                     elif has_right and not has_ahead: will_turn = True # 右拐角
-                    elif flag_t == 1 and path_offset != 0: # 需要回归的十字路口
+                    elif flag_t == 1 and path_offset != 0: # 寻找迷宫出口状态
+                        # 1. 方形迷宫原有逻辑：反向寻找出口 (左进右出，右进左出)
                         if (path_offset < 0 and has_right) or (path_offset > 0 and has_left):
                             will_turn = True
+                        
+                        # 2. 圆弧迷宫特权：同向寻找出口 (左进左出，右进右出)
+                        # 用户要求：锁定 2 秒。只有经历了大圆弧（记忆累积 > 50），才允许停车找出口！
+                        if maze_curve_memory > 50:
+                            if (path_offset < 0 and has_left) or (path_offset > 0 and has_right):
+                                will_turn = True
                             
                     if will_turn:
                         state = "WAIT_FOR_CONFIRM"
@@ -236,37 +261,72 @@ while 1:
                         # 确认为 T字 (前方没线，双边有线)
                         should_turn = True
                         turn_direction = -1
+                        if flag_t == 0: # 仅当真正从赛道外部“切入”迷宫时，增加迷宫计数器
+                            maze_index += 1
                         flag_t = 1
                         path_offset -= 1
+                        maze_curve_memory = 0 # 每次新进迷宫，清空弧线记忆！
                     else:
-                        # 确认为 双侧线十字路口
+                        # 确认为 双侧线十字路口出口
                         if flag_t == 1 and path_offset != 0:
                             should_turn = True
-                            turn_direction = 1 if path_offset < 0 else -1
-                            path_offset += (1 if turn_direction == 1 else -1)
-                            # 注：如果是双侧十字路口，让param归零后 flag 仍然保持 1
+                            if maze_curve_memory > 50:
+                                # === 圆形迷宫逻辑：大圈绕够 2秒了，左进左出 (同向) ===
+                                turn_direction = -1 if path_offset < 0 else 1
+                                path_offset = 0 # 直接归零出圈
+                                flag_t = 0
+                                maze_curve_memory = 0
+                            else:
+                                # === 方形迷宫逻辑：无弧线，左进右出(反向抵消) ===
+                                turn_direction = 1 if path_offset < 0 else -1
+                                path_offset += (1 if turn_direction == 1 else -1)
+                                # 注：老代码方形十字不清除 flag_t
                 elif voted_left:
                     if not voted_ahead:
                         # 确认为 拐角
                         should_turn = True
                         turn_direction = -1
                         if flag_t == 1: path_offset -= 1
-                    elif flag_t == 1 and path_offset > 0:
-                        should_turn = True
-                        turn_direction = -1
-                        path_offset -= 1
-                        if path_offset == 0: flag_t = 0
+                    elif flag_t == 1:
+                        # 在迷宫中遇到了向左的单边十字路口（寻找出口）
+                        if path_offset > 0:
+                            # 方形：既然是迷宫中，原来右拐(>0)进来的，遇到左拐出，完美抵消
+                            should_turn = True
+                            turn_direction = -1
+                            path_offset -= 1
+                            if path_offset == 0: 
+                                flag_t = 0
+                                maze_curve_memory = 0
+                        elif path_offset < 0 and maze_curve_memory > 50:
+                            # ！！！圆形红线出口条件：大弧线攒够 2 秒后，允许同向转出 ！！！
+                            should_turn = True
+                            turn_direction = -1
+                            path_offset = 0 # 强制宣告出圈！
+                            flag_t = 0
+                            maze_curve_memory = 0
                 elif voted_right:
                     if not voted_ahead:
                         # 确认为 拐角
                         should_turn = True
                         turn_direction = 1
                         if flag_t == 1: path_offset += 1
-                    elif flag_t == 1 and path_offset < 0:
-                        should_turn = True
-                        turn_direction = 1
-                        path_offset += 1
-                        if path_offset == 0: flag_t = 0
+                    elif flag_t == 1:
+                        # 在迷宫中遇到了向右的单边十字路口
+                        if path_offset < 0:
+                            # 方形抵消：原来左拐(<0)进，遇到右拐方向，正常抵消出
+                            should_turn = True
+                            turn_direction = 1
+                            path_offset += 1
+                            if path_offset == 0: 
+                                flag_t = 0
+                                maze_curve_memory = 0
+                        elif path_offset > 0 and maze_curve_memory > 50:
+                            # ！！！圆形特权：原来右拐进来，经过大圆弧攒够 2秒，遇到右单边同向转出 ！！！
+                            should_turn = True
+                            turn_direction = 1
+                            path_offset = 0
+                            flag_t = 0
+                            maze_curve_memory = 0
                 
                 if not voted_left and not voted_right:
                     # 1. 连前提竖线都没有 (彻底冲脱轨了) 
@@ -323,12 +383,18 @@ while 1:
                 state = "TRACKING"
                 # 设置 1 秒 (20帧) 的物理驶离盲区
                 post_turn_blind = 20 
+                approach_latch = 0   # 清除一切进站时的锁死
+                lost_line_count = 0  # 重置脱轨计时器
+                # 如果这个转向使我们真正走出了第二次迷宫，任务达成，计数清零以便支持后续可能的循环
+                if flag_t == 0 and maze_index == 2:
+                    maze_index = 0
                 send_cmd(0, 0, 0, "Recovered")
             else:
                 # 间歇性旋转逻辑：旋一次，停 1.5 秒给视觉识别
                 if current_time - pivot_wait_time >= 1500: # 1500ms 等待期满
-                    # 根据检测到的方向进行旋转
-                    send_cmd(0, 0, TURN_W * turn_direction, "Rot_Pulse")
+                    # 根据用户要求：仅第二次迷宫自转 30 度，其他时候 45 度
+                    current_w = 30 if maze_index == 2 else 45
+                    send_cmd(0, 0, current_w * turn_direction, "Rot_Pulse")
                     pivot_wait_time = current_time # 记录旋转动作的时间，开始计时
                 else:
                     # 在等待 0.5 秒期间发送停止，让图像稳定
