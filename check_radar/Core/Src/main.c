@@ -103,75 +103,21 @@ int main(void) {
     /* 执行雷达扫描状态轮询 (内部带IDLE速退) */
     Radar_UpdateObstacleScan();
 
-    /* 只有在非扫描期间（空闲或已完成扫描）才解析摄像头指令 */
-    if ((Radar_GetScanState() == RADAR_SCAN_IDLE ||
-         Radar_GetScanState() == RADAR_SCAN_DONE) &&
-        uart2_line_complete) {
-      // 只有在空闲或完成锁定时才响指令
-      if (move_seq_state == SEQ_IDLE || move_seq_state == SEQ_DONE) {
-        int vx_int, vy_int, w_int;
-        if (sscanf((char *)uart2_rx_buf, "Vx:%d Vy:%d W:%d", &vx_int, &vy_int,
-                   &w_int) == 3) {
-          HAL_GPIO_TogglePin(LED0_GPIO_Port, LED0_Pin);
+    /* 始终解析并执行来自摄像头的指令 (屏蔽单片机状态机) */
+    if (uart2_line_complete) {
+      int vx_int, vy_int, w_int;
+      if (sscanf((char *)uart2_rx_buf, "Vx:%d Vy:%d W:%d", &vx_int, &vy_int,
+                 &w_int) == 3) {
+        HAL_GPIO_TogglePin(LED0_GPIO_Port, LED0_Pin);
 
-          if (vx_int == 0 && vy_int == 0 && (w_int == 7000 || w_int == -7000)) {
-            if (!was_blind_turning) {
-              corner_count++;
-              was_blind_turning = 1;
+        // 解析为实际速度并发送给底盘
+        float vx_in = (float)vx_int / 100.0f;
+        float vy_in = (float)vy_int / 100.0f;
+        float w_in = (float)w_int / 100.0f; // 还原 Maix 发来时乘的 100
 
-              // 第1个直角弯：执行特殊固定路线 (直行120cm + 左转90度)
-              if (corner_count == 1) {
-                Dcar_SendPos(0.0f, 1.2f, 0.0f, 20.0f);
-                move_seq_state = SEQ_SPECIAL_FORWARD;
-                motion_done = 0;
-              }
-
-              // 第3个直角弯：执行特殊固定路线 (右平移23cm + 直行145cm +
-              // 左平移23cm)
-              if (corner_count == 3) {
-                Dcar_SendPos(0.23f, 0.0f, 0.0f, 20.0f);
-                move_seq_state = SEQ_SPECIAL2_STRAFE_RIGHT;
-                motion_done = 0;
-              }
-
-              // 第4个直角弯：执行特殊固定路线
-              // (右转90+前行20+左移30+前行30+右移30)
-              if (corner_count == 4) {
-                Dcar_SendRot(0.0f, 0.0f, 90.0f, 20.0f);
-                move_seq_state = SEQ_SPECIAL3_TURN_RIGHT;
-                motion_done = 0;
-              }
-
-              // 第6个直角弯：启动雷达探测并根据结果避障
-              if (corner_count == 6) {
-                Radar_StartScan();
-                move_seq_state = SEQ_SPECIAL6_SCANNING;
-              }
-            }
-          } else if (vy_int != 0) {
-            // 只有当重新检测到前进速度（vy !=
-            // 0，即回到巡线状态）时，才重置标志位 这样可以避免在转弯脉冲期间的
-            // 0,0,0 等待指令误触发重复计数
-            was_blind_turning = 0;
-          }
-
-          // 只有在空闲或完成状态下，才处理正常的摄像头速度指令
-          if (move_seq_state == SEQ_IDLE || move_seq_state == SEQ_DONE) {
-            if (vx_int != 0 || vy_int != 0 || w_int != 0) {
-              move_seq_state = SEQ_IDLE;
-              stop_cmd_count = 0;
-
-              float vx_in = vx_int / 100.0f;
-              float vy_in = vy_int / 100.0f;
-              float w_in = w_int / 100.0f;
-              Dcar_SendVel((vx_in / 100.0f) * 40.0f, (vy_in / 100.0f) * 40.0f,
-                           (w_in / 100.0f) * 40.0f);
-            } else {
-              /* 开始走固定路线的逻辑 - 已注释 */
-              Dcar_SendVel(0, 0, 0);
-            }
-          }
-        }
+        /* 将 0-100 的百分比映射到底盘底层需要的数值 (保持与原逻辑一致) */
+        Dcar_SendVel((vx_in / 100.0f) * 40.0f, (vy_in / 100.0f) * 40.0f,
+                     w_in);
       }
       uart2_line_complete = 0;
     }

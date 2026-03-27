@@ -5,25 +5,38 @@ import math
 serial0 = uart.UART("/dev/ttyS0", 115200)
 
 # --- 麦轮控制参数 ---
-VY_STRAIGHT = 100.0  # 直线速度
-VY_CURVE = 40.0     # 弯道/大角度速度
-ANGLE_THRESHOLD = 8 # 角度阈值，小于该值认为是对准直线
-KP_POS = 0.45    
-KP_ROT = 0.70    
+VY_STRAIGHT = 20.0  # 向前速度恒定为 20
+VY_CURVE = 20.0     # 弯道速度也设为 20
+ANGLE_THRESHOLD = 50 # 角度阈值，小于该值认为是对准直线
+KP_POS = 0.2
+KP_ROT = 0.4
 last_send_time = 0
-SEND_INTERVAL = 100  
-TURN_W = 70      # 基础转弯角速度
+SEND_INTERVAL = 50  
+TURN_W = 45      # 基础转弯角速度
 
-# --- 色块检测参数 ---
-# 获取黑色线的阈值 (参考 findblob.py)
-BLACK_THRESHOLDS = [[0, 40, -20, 20, -20, 20]]
+# --- 色块检测参数 (对齐 junction_recognition.py) ---
+BLACK_THRESHOLDS = [[0, 30, -15, 15, -15, 15]]
+AREA_THRESHOLD = 600
+PIXELS_THRESHOLD = 600
+WIDTH_THRESHOLD = 100
 
 # --- 状态机变量 ---
-state = "TRACKING" # TRACKING, PRE_CORNER, PIVOTING
-corner_push_count = 0  # 记录最后发送 Vy=20 的次数
-recovery_count = 0    # 记录从 PRE_CORNER 回到 TRACKING 的连续帧数（用于消抖）
-pivot_wait_time = 0   #记录旋转后的等待时间
-turn_direction = 1    # 1为右转, -1为左转
+state = "TRACKING" # TRACKING, WAIT_FOR_CONFIRM, PRE_CORNER, PIVOTING
+flag_t = 0            # T字路口标志位
+path_offset = 0       # 路径偏差参数
+wait_start_time = 0   # 确认阶段开始时间
+wait_total_frames = 0 # 统计总帧数
+wait_ahead_frames = 0 # 统计前方有线的帧数
+wait_left_frames = 0  # 统计左边有线的帧数
+wait_right_frames = 0 # 统计右边有线的帧数
+post_turn_blind = 0   # 转向后的物理驶离盲区帧数 (防止二次触发残影)
+corner_push_count = 0  
+pivot_wait_time = 0   
+pivot_start_time = 0
+turn_direction = 1    
+approach_latch = 0    # 预警锁死倒计时，防止闪烁导致车头扭动
+backward_frames = 0   # 倒退帧计数器
+lost_line_count = 0   # 彻底丢失所有先线的帧计数器
 
 cam = camera.Camera(320, 240)
 disp = display.Display()
@@ -37,25 +50,50 @@ def send_cmd(vx, vy, w, label="sent"):
 while 1:
     img = cam.read()
     
-    # 0. 色块分析 (用于检测左右拐角)
-    blobs = img.find_blobs(BLACK_THRESHOLDS, area_threshold=1000, pixels_threshold=1000)
-    target_blob = None
-    b_center_x = 160 # 默认图像中心
-    has_horizontal = False # 初始化标志位
+    # 0. 左右区域检测 (根据测试，将触发线稍微往上提到 y=90)
+    left_blobs = img.find_blobs(BLACK_THRESHOLDS, roi=(0, 90, 160, 150), 
+                                area_threshold=AREA_THRESHOLD, 
+                                pixels_threshold=PIXELS_THRESHOLD,
+                                merge=True, margin=10)
     
-    if blobs:
-        # 找面积最大的色块，通常是当前的导航线
-        target_blob = max(blobs, key=lambda b: b.pixels())
-        xs = [p[0] for p in target_blob.corners()]
-        b_left  = min(xs)
-        b_right = max(xs)
-        b_center_x = (b_left + b_right) // 2
+    right_blobs = img.find_blobs(BLACK_THRESHOLDS, roi=(160, 90, 160, 150), 
+                                 area_threshold=AREA_THRESHOLD, 
+                                 pixels_threshold=PIXELS_THRESHOLD,
+                                 merge=True, margin=10)
+                                 
+    # 0.1 顶部横向预警 (防止粗线在远处提前扯歪车头)
+    top_left_blobs = img.find_blobs(BLACK_THRESHOLDS, roi=(0, 0, 160, 120), 
+                                    area_threshold=AREA_THRESHOLD, 
+                                    pixels_threshold=PIXELS_THRESHOLD,
+                                    merge=True, margin=10)
+    top_right_blobs = img.find_blobs(BLACK_THRESHOLDS, roi=(160, 0, 160, 120), 
+                                     area_threshold=AREA_THRESHOLD, 
+                                     pixels_threshold=PIXELS_THRESHOLD,
+                                     merge=True, margin=10)
+                                     
+    top_max_left_w = max([b.w() for b in top_left_blobs]) if top_left_blobs else 0
+    top_max_right_w = max([b.w() for b in top_right_blobs]) if top_right_blobs else 0
+    
+    approaching_junction = (top_max_left_w >= WIDTH_THRESHOLD) or (top_max_right_w >= WIDTH_THRESHOLD)
+    
+    max_left_w = 0
+    if left_blobs:
+        max_left_w = max(b.w() for b in left_blobs)
         
-        # --- 优化1：通过色块宽度辅助检测横线 ---
-        if target_blob.w() > 140: 
-            has_horizontal = True
+    max_right_w = 0
+    if right_blobs:
+        max_right_w = max(b.w() for b in right_blobs)
+        
+    has_left = max_left_w >= WIDTH_THRESHOLD
+    has_right = max_right_w >= WIDTH_THRESHOLD
+    
+    # 0.2 远端前方检测 (倍宽 ROI)
+    # 为了避免与两侧横线干扰，前方检测只检查屏幕最顶部小范围区域 (高度降为 60)
+    ahead_blobs = img.find_blobs(BLACK_THRESHOLDS, roi=(80, 0, 160, 60), 
+                                 area_threshold=500, merge=True)
+    has_ahead = len(ahead_blobs) > 0
 
-    lines = img.find_lines(threshold=1500) # 优化2：降低阈值，应对高速模糊
+    lines = img.find_lines(threshold=1500)
     
     best_vertical = None
     max_score = -1
@@ -79,82 +117,216 @@ while 1:
                 has_horizontal = True
 
     # 可视化显示
+    # 可视化调试
     if best_vertical:
         img.draw_line(best_vertical.x1(), best_vertical.y1(), best_vertical.x2(), best_vertical.y2(), image.COLOR_RED, 2)
-    img.draw_string(10, 10, "State: " + state, image.COLOR_GREEN, scale=1.5)
-
-    # 2. 状态机逻辑处理
+    
+    img.draw_string(10, 10, "State:{} Flag:{} Param:{} Ahead:{}".format(state, flag_t, path_offset, has_ahead), image.COLOR_GREEN, scale=1.2)
+    img.draw_string(10, 210, "L_W:{}".format(max_left_w), color=image.COLOR_GREEN)
+    img.draw_string(170, 210, "R_W:{}".format(max_right_w), color=image.COLOR_BLUE)
+    if approaching_junction and post_turn_blind == 0:
+        approach_latch = 20 # 一旦看到，强制倒计时锁死0.5秒，防止闪烁！
+    if approach_latch > 0:
+        img.draw_string(160, 10, "APPROACH LOCK!", color=image.COLOR_RED, scale=1.2)
+        
+    if has_left: img.draw_rect(0, 90, 160, 150, color=image.COLOR_GREEN, thickness=2)
+    if has_right: img.draw_rect(160, 90, 160, 150, color=image.COLOR_BLUE, thickness=2)
+    # 绘制远端检测框 (倍宽，略微减小高度以防干扰)
+    img.draw_rect(80, 0, 160, 60, color=image.COLOR_YELLOW if has_ahead else image.COLOR_GRAY, thickness=2)
+     # 2. 状态机逻辑处理
     current_time = time.time_ms()
     if current_time - last_send_time >= SEND_INTERVAL:
-        
+        if post_turn_blind > 0:
+            post_turn_blind -= 1
+            
         if state == "TRACKING":
+            if approach_latch > 0:
+                approach_latch -= 1
+                
+            if best_vertical or has_left or has_right:
+                lost_line_count = 0
+                
             if best_vertical:
                 pos_err = best_vertical.x2() - 160
                 theta_err = best_vertical.theta() - 180 if best_vertical.theta() > 90 else best_vertical.theta()
                 
-                # 速度切换逻辑：对准直线且没看到横线时加速
-                if abs(theta_err) < ANGLE_THRESHOLD and not has_horizontal:
-                    vy = VY_STRAIGHT
-                else:
-                    vy = VY_CURVE
-                    
+                # 默认巡线速度 (根据用户要求恒定为 20)
+                vy = 20.0
                 vx = pos_err * KP_POS
-                w = theta_err * KP_ROT
+                w = (best_vertical.theta() - 180 if best_vertical.theta() > 90 else best_vertical.theta()) * KP_ROT
+                
+                # 用户要求：一旦上半屏幕提前发现了粗横线，在抵达停车警戒线之前彻底锁死 vx=0
+                # 加入 approach_latch 锁死机制，彻底消灭视觉闪烁导致的锁死脱落和车头微小偏航！
+                if approach_latch > 0:
+                    vx = 0
+                    w = 0
+                    
                 send_cmd(vx, vy, w)
                 
-                if has_horizontal:
-                    # 使用 blob 中心判断拐角方向
-                    if b_center_x < 160:
-                        turn_direction = -1
-                        print(">>> Detected Left Turn (blob_x:{})".format(b_center_x))
+                if (has_left or has_right) and post_turn_blind == 0:
+                    # 只有可能会触发转弯的情况才需要停，直行的情况不用停 (flag_t=0时的十字路口)
+                    will_turn = False
+                    if has_left and has_right and not has_ahead: will_turn = True # T字
+                    elif has_left and not has_ahead: will_turn = True # 左拐角
+                    elif has_right and not has_ahead: will_turn = True # 右拐角
+                    elif flag_t == 1 and path_offset != 0: # 需要回归的十字路口
+                        if (path_offset < 0 and has_right) or (path_offset > 0 and has_left):
+                            will_turn = True
+                            
+                    if will_turn:
+                        state = "WAIT_FOR_CONFIRM"
+                        approach_latch = 0 # 进站清除锁死
+                        wait_start_time = current_time
+                        wait_total_frames = 0
+                        wait_ahead_frames = 0
+                        wait_left_frames = 0
+                        wait_right_frames = 0
+                        send_cmd(0, 0, 0, "Wait_Start")
+                        print(">>> Potential Corner! Stopping for 1s to confirm...")
+            else:
+                # 竖线直接丢失的情况
+                if (has_left or has_right) and post_turn_blind == 0:
+                    state = "WAIT_FOR_CONFIRM"
+                    approach_latch = 0 # 进站清除锁死
+                    wait_start_time = current_time
+                    wait_total_frames = 0
+                    wait_ahead_frames = 0
+                    wait_left_frames = 0
+                    wait_right_frames = 0
+                else:
+                    if approach_latch > 0:
+                        approach_latch -= 1
+                        
+                    lost_line_count += 1
+                    if lost_line_count > 10:
+                        # 彻底丢失了所有的线超过约 0.5 秒，说明完全冲出了路口但没识别到横线
+                        # 触发自动倒车寻线保护机制！
+                        state = "BACKWARD_SEARCH"
+                        backward_frames = 0
+                        lost_line_count = 0
                     else:
-                        turn_direction = 1
-                        print(">>> Detected Right Turn (blob_x:{})".format(b_center_x))
+                        # 1s 盲区内如果短暂丢失竖线，强制盲开直走，或者是真丢失也要发送直行/停止指令
+                        # 根据要求，这里不许判定为路口，所以发直开脉冲
+                        send_cmd(0, 20.0, 0, "Blind_Forward")
                     
+        elif state == "WAIT_FOR_CONFIRM":
+            # 统计这一秒内的每一帧情况
+            wait_total_frames += 1
+            if has_ahead: wait_ahead_frames += 1
+            if has_left:  wait_left_frames += 1
+            if has_right: wait_right_frames += 1
+            
+            send_cmd(0, 0, 0, "Wait_Recog")
+            if current_time - wait_start_time >= 1000:
+                # 1秒到，根据统计概率执行最终决策
+                # 遵循用户要求：如果有 3/4 (75%) 以上的帧数探测到前方没线，认定为前方没线
+                # 也就是说，如果前方有线的帧数占比 < 25%，则判定为没线
+                ratio_ahead = wait_ahead_frames / wait_total_frames
+                ratio_left = wait_left_frames / wait_total_frames
+                ratio_right = wait_right_frames / wait_total_frames
+                
+                voted_ahead = ratio_ahead >= 0.25 # 只要有 25% 以上有线，就认为有线 (十字)
+                voted_left = ratio_left >= 0.5    # 超过一半时间识别到才认为有
+                voted_right = ratio_right >= 0.5
+                
+                should_turn = False
+                
+                if voted_left and voted_right:
+                    if not voted_ahead:
+                        # 确认为 T字 (前方没线，双边有线)
+                        should_turn = True
+                        turn_direction = -1
+                        flag_t = 1
+                        path_offset -= 1
+                    else:
+                        # 确认为 双侧线十字路口
+                        if flag_t == 1 and path_offset != 0:
+                            should_turn = True
+                            turn_direction = 1 if path_offset < 0 else -1
+                            path_offset += (1 if turn_direction == 1 else -1)
+                            # 注：如果是双侧十字路口，让param归零后 flag 仍然保持 1
+                elif voted_left:
+                    if not voted_ahead:
+                        # 确认为 拐角
+                        should_turn = True
+                        turn_direction = -1
+                        if flag_t == 1: path_offset -= 1
+                    elif flag_t == 1 and path_offset > 0:
+                        should_turn = True
+                        turn_direction = -1
+                        path_offset -= 1
+                        if path_offset == 0: flag_t = 0
+                elif voted_right:
+                    if not voted_ahead:
+                        # 确认为 拐角
+                        should_turn = True
+                        turn_direction = 1
+                        if flag_t == 1: path_offset += 1
+                    elif flag_t == 1 and path_offset < 0:
+                        should_turn = True
+                        turn_direction = 1
+                        path_offset += 1
+                        if path_offset == 0: flag_t = 0
+                
+                if not voted_left and not voted_right:
+                    # 1. 连前提竖线都没有 (彻底冲脱轨了) 
+                    # 2. 或者在寻找出口状态下 (flag_t == 1)，必须极其严格，如果停下来没看到横线极有可能是冲过了单边十字，强制倒退复查
+                    if not voted_ahead or flag_t == 1:
+                        state = "BACKWARD_SEARCH"
+                        backward_frames = 0
+                    else:
+                        state = "TRACKING"
+                        post_turn_blind = 20
+                elif should_turn:
                     state = "PRE_CORNER"
                     corner_push_count = 0
+                else:
+                    state = "TRACKING"
+                    post_turn_blind = 20 # 决定直行通过后，设置盲区 1秒(20帧) 把路口开过去，防止无限卡死在等待判定中
+
+        elif state == "BACKWARD_SEARCH":
+            if backward_frames < 10: # 假设匀速倒退 15 帧 (0.75秒) 大约对应 0.1 米
+                send_cmd(0, -20.0, 0, "Backward")
+                backward_frames += 1
             else:
-                send_cmd(0, 0, 0, "Stop")
+                # 倒退完毕，由于确定这里是路口，切回 TRACKING 可能会再次超调。
+                # 直接跳转回 WAIT_FOR_CONFIRM 让它站在原地重新仔细看线！
+                state = "WAIT_FOR_CONFIRM"
+                approach_latch = 0 # 进站清除锁死
+                wait_start_time = current_time
+                wait_total_frames = 0
+                wait_ahead_frames = 0
+                wait_left_frames = 0
+                wait_right_frames = 0
+
 
         elif state == "PRE_CORNER":
-            if best_vertical:
-                # 获取当前角度偏差
-                theta_err = (best_vertical.theta() - 180 if best_vertical.theta() > 90 else best_vertical.theta())
-                
-                # --- 消抖逻辑改进：需要连续 5 帧满足“直线且无干扰”才允许回到 TRACKING 加速 ---
-                # 判据：没有检测到横向标志，且视野里虽然不一定只有一根线但竖向主线角度很正
-                if (not has_horizontal and abs(theta_err) < 8):
-                    recovery_count += 1
-                else:
-                    recovery_count = 0 # 只要看到横向特征或大偏差，计数器立刻清零
-
-                # 只有连续 5 帧确认为直线，才恢复 TRACKING
-                if recovery_count >= 5:
-                    state = "TRACKING"
-                    recovery_count = 0
-
-                # 预备转弯期间，正常巡线 (不锁定旋转，由 KP_ROT 决定)
-                pos_err = best_vertical.x2() - 160
-                vx = pos_err * KP_POS
-                vy = VY_CURVE
-                w = theta_err * KP_ROT
-                send_cmd(vx, vy, w, "Approach")
+            # 无论是十字路口、T字路口还是普通拐角，
+            # 由于停车确认时横线已经在屏幕中心 (y=120)，
+            # 到小车真正适合转弯的转向中心点，物理距离是一个固定值。
+            # 直接盲推固定帧数 (约35帧/1.75秒) ，同时如果能看到主线就微调角度，看不到就纯盲跑
+            if corner_push_count < 22:
+                # 纯盲推阶段：停止使用 best_vertical 微调，防止被粗线拐角的复杂边缘引偏
+                # 因为此时车头已经距离拐角非常近，粗线向右拐时会导致右侧直线特征丢失，
+                # 只有左侧边缘完整，从而误导 best_vertical 计算出向左的偏移。
+                # 所以在此处直接干脆地彻底锁死直线盲推 25 帧！
+                vx, vy, w = 0, 20.0, 0
+                send_cmd(vx, vy, w, "Blind_Push")
+                corner_push_count += 1
             else:
-                # 竖线消失！进入“最后五次冲刺”逻辑
-                if corner_push_count < 10:
-                    send_cmd(0, 20, 0, "Last_Pushes")
-                    corner_push_count += 1
-                else:
-                    state = "PIVOTING"
-                    pivot_wait_time = 0 
+                state = "PIVOTING"
+                pivot_wait_time = 0
+                pivot_start_time = current_time
 
         elif state == "PIVOTING":
-            if best_vertical:
+            if best_vertical and (current_time - pivot_start_time > 1000):
                 state = "TRACKING"
+                # 设置 1 秒 (20帧) 的物理驶离盲区
+                post_turn_blind = 20 
                 send_cmd(0, 0, 0, "Recovered")
             else:
-                # 间歇性旋转逻辑：旋一次，停 0.5 秒给视觉识别
-                if current_time - pivot_wait_time >= 500: # 500ms 等待期满
+                # 间歇性旋转逻辑：旋一次，停 1.5 秒给视觉识别
+                if current_time - pivot_wait_time >= 1500: # 1500ms 等待期满
                     # 根据检测到的方向进行旋转
                     send_cmd(0, 0, TURN_W * turn_direction, "Rot_Pulse")
                     pivot_wait_time = current_time # 记录旋转动作的时间，开始计时
