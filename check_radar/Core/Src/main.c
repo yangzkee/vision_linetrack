@@ -42,6 +42,9 @@ float radar_distance = 0.0f;
 float radar_angle = 0.0f;
 volatile uint8_t radar_data_ready = 0;
 volatile uint8_t radar_parsing_enabled = 0;
+volatile uint8_t radar_trigger_count = 0;
+volatile uint8_t radar_requested = 0;
+uint8_t radar_response_ready = 0;
 
 /* Control States */
 typedef enum { ODOM_IDLE, ODOM_REQUESTED, ODOM_DONE } OdomTaskState_t;
@@ -122,36 +125,39 @@ int main(void) {
       uart2_line_complete = 0;
     }
 
-    /* 第6个弯道的决策：扫描完成后，根据距离选择路线 */
-    if (move_seq_state == SEQ_SPECIAL6_SCANNING &&
-        Radar_GetScanState() == RADAR_SCAN_DONE) {
-      // 优先逻辑：比较 0 的次数
-      if (Radar_GetLeftZeroCount() >= 10 || Radar_GetRightZeroCount() >= 10) {
-        if (Radar_GetLeftZeroCount() > Radar_GetRightZeroCount()) {
-          /* 左边 0 更多，前方更空旷，选择路线 B：左移平避障 */
-          Dcar_SendPos(-0.6f, 0.0f, 0.0f, 20.0f);
-          move_seq_state = SEQ_SPECIAL6_ROUTE_B_STEP1;
-          motion_done = 0;
-        } else {
-          /* 右边 0 更多（或相等且都不为0），选择路线 A：右移平避障 */
-          Dcar_SendPos(0.6f, 0.0f, 0.0f, 20.0f);
-          move_seq_state = SEQ_SPECIAL6_ROUTE_A_STEP1;
-          motion_done = 0;
-        }
-      } else {
-        // 次优逻辑：比较中位数距离
-        if (Radar_GetLeftDist() < Radar_GetRightDist()) {
-          /* 左边近，选择路线 A：右移60 -> 前行70 -> 左移60 */
-          Dcar_SendPos(0.6f, 0.0f, 0.0f, 20.0f);
-          move_seq_state = SEQ_SPECIAL6_ROUTE_A_STEP1;
-          motion_done = 0;
-        } else {
-          /* 右边近（或相等），选择路线 B：左移60 -> 前行70 -> 右移60 */
-          Dcar_SendPos(-0.6f, 0.0f, 0.0f, 20.0f);
-          move_seq_state = SEQ_SPECIAL6_ROUTE_B_STEP1;
-          motion_done = 0;
-        }
+    /* 识别雷达检测请求并启动扫描 (增加运行保护) */
+    if (radar_requested) {
+      radar_requested = 0;
+      if (Radar_GetScanState() == RADAR_SCAN_IDLE) {
+        Radar_Reset();
+        Radar_StartScan();
+        radar_response_ready = 1; // 标记扫描完成后需要回传信息
       }
+    }
+
+    /* 扫描完成后，回传 0x11 (左) 或 0x99 (右) 给 MaixCAM */
+    if (radar_response_ready && Radar_GetScanState() == RADAR_SCAN_DONE) {
+      radar_response_ready = 0;
+      uint8_t resp_byte;
+      // 用户逻辑：障碍物在左边回传 0x11，在右边回传 0x99
+      // 这里通过比较中位数距离或 0 帧计数来判定
+      if (Radar_GetLeftZeroCount() >= 10 || Radar_GetRightZeroCount() >= 10) {
+          if (Radar_GetLeftZeroCount() < Radar_GetRightZeroCount()) {
+              resp_byte = 0x11; // 左边 0 少，说明左侧有障碍/更拥挤
+          } else {
+              resp_byte = 0x99;
+          }
+      } else {
+          if (Radar_GetLeftDist() <= Radar_GetRightDist()) {
+              resp_byte = 0x11; // 左边距离更近，左侧有物
+          } else {
+              resp_byte = 0x99;
+          }
+      }
+      
+      uint8_t resp_buf[3] = {resp_byte, resp_byte, resp_byte};
+      HAL_UART_Transmit(&huart2, resp_buf, 3, 100);
+      Radar_Reset();
     }
 
     /* 只有在非雷达扫描期间，才处理巡线序列的步进信号 */
@@ -365,14 +371,23 @@ void HAL_UART_MspInit(UART_HandleTypeDef *huart) {
 
 void HAL_UART_RxCpltCallback(UART_HandleTypeDef *huart) {
   if (huart->Instance == USART2) {
-    if (uart2_rx_byte == '\n' || uart2_rx_byte == '\r') {
-      if (uart2_rx_idx > 0) {
-        uart2_rx_buf[uart2_rx_idx] = '\0';
-        uart2_line_complete = 1;
-        uart2_rx_idx = 0;
+    if (uart2_rx_byte == 0x55) {
+      radar_trigger_count++;
+      if (radar_trigger_count >= 5) {
+        radar_requested = 1;
+        radar_trigger_count = 0;
       }
-    } else if (uart2_rx_idx < UART2_BUF_SIZE - 1) {
-      uart2_rx_buf[uart2_rx_idx++] = uart2_rx_byte;
+    } else {
+      radar_trigger_count = 0; // 若中间穿插了其他字符，重置计数
+      if (uart2_rx_byte == '\n' || uart2_rx_byte == '\r') {
+        if (uart2_rx_idx > 0) {
+          uart2_rx_buf[uart2_rx_idx] = '\0';
+          uart2_line_complete = 1;
+          uart2_rx_idx = 0;
+        }
+      } else if (uart2_rx_idx < UART2_BUF_SIZE - 1) {
+        uart2_rx_buf[uart2_rx_idx++] = uart2_rx_byte;
+      }
     }
     HAL_UART_Receive_IT(&huart2, (uint8_t *)&uart2_rx_byte, 1);
   } else if (huart->Instance == USART1) {
@@ -415,6 +430,9 @@ void HAL_UART_RxCpltCallback(UART_HandleTypeDef *huart) {
             radar_distance = dist_raw * 0.01f;
             radar_angle = (int16_t)angle_raw * 0.01f; // 角度可能有正负
             radar_data_ready = 1;
+
+            // 每解析一帧正确的雷达数据，翻转一次 LED，用于视觉调试
+            HAL_GPIO_TogglePin(LED0_GPIO_Port, LED0_Pin);
           }
         }
         uart3_rx_idx = 0;

@@ -5,7 +5,7 @@ import math
 serial0 = uart.UART("/dev/ttyS0", 115200)
 
 # --- 麦轮控制参数 ---
-VY_STRAIGHT = 20.0  # 向前速度恒定为 20
+VY_STRAIGHT = 80.0  # 向前速度恒定为 20
 VY_CURVE = 20.0     # 弯道速度也设为 20
 ANGLE_THRESHOLD = 30 # 角度阈值，小于该值认为是对准直线
 KP_POS = 0.4
@@ -21,7 +21,7 @@ PIXELS_THRESHOLD = 600
 WIDTH_THRESHOLD = 100
 
 # --- 状态机变量 ---
-state = "TRACKING" # TRACKING, WAIT_FOR_CONFIRM, PRE_CORNER, PIVOTING
+state = "TRACKING" # TRACKING, WAIT_FOR_CONFIRM, RADAR_RECOGNITION, PRE_CORNER, PIVOTING
 flag_t = 0            # T字路口标志位
 path_offset = 0       # 路径偏差参数
 wait_start_time = 0   # 确认阶段开始时间
@@ -39,6 +39,7 @@ backward_frames = 0   # 倒退帧计数器
 lost_line_count = 0   # 彻底丢失所有先线的帧计数器
 maze_curve_memory = 0 # 记录进入迷宫后，小车是否经历过长达0.5秒以上的大弧线(圆环)
 maze_index = 0        # 迷宫进入计数器
+straight_frames = 0   # 连续对正直线的帧数，用于提速判断
 
 cam = camera.Camera(320, 240)
 disp = display.Display()
@@ -169,8 +170,15 @@ while 1:
                 pos_err = best_vertical.x2() - 160
                 theta_err = best_vertical.theta() - 180 if best_vertical.theta() > 90 else best_vertical.theta()
                 
-                # 默认巡线速度 (根据用户要求恒定为 20)
+                # 默认巡线速度 (根据用户要求：迷宫外直道提速 5 帧确认机制)
                 vy = 20.0
+                if flag_t == 0 and abs(theta_err) < 15 and abs(pos_err) < 20: 
+                    straight_frames += 1
+                else:
+                    straight_frames = 0 # 只要歪了一丁点，立马重计
+                
+                if straight_frames >= 5: # 只有连续 5 帧对得很准，才允许飙到 80
+                    vy = 80.0
                 vx = pos_err * KP_POS
                 w = (best_vertical.theta() - 180 if best_vertical.theta() > 90 else best_vertical.theta()) * KP_ROT
                 
@@ -338,11 +346,41 @@ while 1:
                         state = "TRACKING"
                         post_turn_blind = 20
                 elif should_turn:
-                    state = "PRE_CORNER"
-                    corner_push_count = 0
+                    # 用户要求：第三次即将进入迷宫时，先进行雷达测障
+                    # 注：maze_index 在此处已经自增（如果是T字或Corner且flag_t=0）
+                    # 第三次进入相当于 maze_index == 3 (因为 0x55 逻辑触发在 flag_t 变 1 之后)
+                    # 或者我们在 flag_t 变 1 之前判定。
+                    # 根据逻辑，maze_index 在 T-junction 分支已经加到了 3
+                    if maze_index == 3 and flag_t == 1:
+                        state = "RADAR_RECOGNITION"
+                        # 连发10个0x55触发单片机雷达
+                        serial0.write(bytes([0x55] * 10))
+                        print(">>> 3rd Maze Entrance: Requesting Radar Scan...")
+                    else:
+                        state = "PRE_CORNER"
+                        corner_push_count = 0
                 else:
                     state = "TRACKING"
                     post_turn_blind = 20 # 决定直行通过后，设置盲区 1秒(20帧) 把路口开过去，防止无限卡死在等待判定中
+
+        elif state == "RADAR_RECOGNITION":
+            # 连发停止指令确保小车站稳
+            send_cmd(0, 0, 0, "Wait_Radar")
+            # 读取单片机回传
+            rx_data = serial0.read()
+            if rx_data:
+                if 0x11 in rx_data:
+                    # 障碍物在左，执行右转
+                    turn_direction = 1 
+                    print(">>> RADAR Result: Obstacle LEFT -> Turn RIGHT")
+                    state = "PRE_CORNER"
+                    corner_push_count = 0
+                elif 0x99 in rx_data:
+                    # 障碍物在右，执行左转
+                    turn_direction = -1
+                    print(">>> RADAR Result: Obstacle RIGHT -> Turn LEFT")
+                    state = "PRE_CORNER"
+                    corner_push_count = 0
 
         elif state == "BACKWARD_SEARCH":
             if backward_frames < 10: # 假设匀速倒退 15 帧 (0.75秒) 大约对应 0.1 米
@@ -385,9 +423,8 @@ while 1:
                 post_turn_blind = 20 
                 approach_latch = 0   # 清除一切进站时的锁死
                 lost_line_count = 0  # 重置脱轨计时器
-                # 如果这个转向使我们真正走出了第二次迷宫，任务达成，计数清零以便支持后续可能的循环
-                if flag_t == 0 and maze_index == 2:
-                    maze_index = 0
+                # 如果这个转向使我们真正走出了迷宫，任务达成
+                # (不再在第二次强制清零，支持累加到 3 触发雷达检测)
                 send_cmd(0, 0, 0, "Recovered")
             else:
                 # 间歇性旋转逻辑：旋一次，停 1.5 秒给视觉识别
