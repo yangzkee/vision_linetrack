@@ -111,7 +111,8 @@ int main(void) {
       int vx_int, vy_int, w_int;
       if (sscanf((char *)uart2_rx_buf, "Vx:%d Vy:%d W:%d", &vx_int, &vy_int,
                  &w_int) == 3) {
-        HAL_GPIO_TogglePin(LED0_GPIO_Port, LED0_Pin);
+        // HAL_GPIO_TogglePin(LED0_GPIO_Port, LED0_Pin); // 已根据用户要求禁用
+        // Maix 信号确认灯
 
         // 解析为实际速度并发送给底盘
         float vx_in = (float)vx_int / 100.0f;
@@ -119,20 +120,17 @@ int main(void) {
         float w_in = (float)w_int / 100.0f; // 还原 Maix 发来时乘的 100
 
         /* 将 0-100 的百分比映射到底盘底层需要的数值 (保持与原逻辑一致) */
-        Dcar_SendVel((vx_in / 100.0f) * 40.0f, (vy_in / 100.0f) * 40.0f,
-                     w_in);
+        Dcar_SendVel((vx_in / 100.0f) * 40.0f, (vy_in / 100.0f) * 40.0f, w_in);
       }
       uart2_line_complete = 0;
     }
 
-    /* 识别雷达检测请求并启动扫描 (增加运行保护) */
+    /* 识别雷达检测请求并启动扫描 */
     if (radar_requested) {
       radar_requested = 0;
-      if (Radar_GetScanState() == RADAR_SCAN_IDLE) {
-        Radar_Reset();
-        Radar_StartScan();
-        radar_response_ready = 1; // 标记扫描完成后需要回传信息
-      }
+      Radar_Reset();
+      Radar_StartScan();
+      radar_response_ready = 1; // 标记扫描完成后需要回传信息
     }
 
     /* 扫描完成后，回传 0x11 (左) 或 0x99 (右) 给 MaixCAM */
@@ -142,19 +140,19 @@ int main(void) {
       // 用户逻辑：障碍物在左边回传 0x11，在右边回传 0x99
       // 这里通过比较中位数距离或 0 帧计数来判定
       if (Radar_GetLeftZeroCount() >= 10 || Radar_GetRightZeroCount() >= 10) {
-          if (Radar_GetLeftZeroCount() < Radar_GetRightZeroCount()) {
-              resp_byte = 0x11; // 左边 0 少，说明左侧有障碍/更拥挤
-          } else {
-              resp_byte = 0x99;
-          }
+        if (Radar_GetLeftZeroCount() < Radar_GetRightZeroCount()) {
+          resp_byte = 0x11; // 左边 0 少，说明左侧有障碍/更拥挤
+        } else {
+          resp_byte = 0x99;
+        }
       } else {
-          if (Radar_GetLeftDist() <= Radar_GetRightDist()) {
-              resp_byte = 0x11; // 左边距离更近，左侧有物
-          } else {
-              resp_byte = 0x99;
-          }
+        if (Radar_GetLeftDist() <= Radar_GetRightDist()) {
+          resp_byte = 0x11; // 左边距离更近，左侧有物
+        } else {
+          resp_byte = 0x99;
+        }
       }
-      
+
       uint8_t resp_buf[3] = {resp_byte, resp_byte, resp_byte};
       HAL_UART_Transmit(&huart2, resp_buf, 3, 100);
       Radar_Reset();
@@ -395,8 +393,11 @@ void HAL_UART_RxCpltCallback(UART_HandleTypeDef *huart) {
     if (uart1_rx_buf[0] != 0xDF) {
       uart1_rx_idx = 0;
     } else if (uart1_rx_idx >= DONE_FRAME_LEN && uart1_rx_buf[3] == 0x6F) {
-      if (uart1_rx_buf[6] == 0xFF && uart1_rx_buf[7] == 0x00)
+      if (uart1_rx_buf[6] == 0xFF && uart1_rx_buf[7] == 0xFF) {
         motion_done = 1;
+        /* 用户诊断：收到底盘回传，LED0 点亮 */
+        HAL_GPIO_WritePin(LED0_GPIO_Port, LED0_Pin, GPIO_PIN_RESET);
+      }
       uart1_rx_idx = 0;
     } else if (uart1_rx_idx >= ODOM_FRAME_LEN) {
       if (uart1_rx_buf[3] == 0x6C && uart1_rx_buf[4] == 0x80)
@@ -431,7 +432,7 @@ void HAL_UART_RxCpltCallback(UART_HandleTypeDef *huart) {
             radar_angle = (int16_t)angle_raw * 0.01f; // 角度可能有正负
             radar_data_ready = 1;
 
-            // 每解析一帧正确的雷达数据，翻转一次 LED，用于视觉调试
+            /* 只有在成功解析出正确协议包时才翻转，辅助诊断 */
             HAL_GPIO_TogglePin(LED0_GPIO_Port, LED0_Pin);
           }
         }

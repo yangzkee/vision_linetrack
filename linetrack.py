@@ -40,6 +40,7 @@ lost_line_count = 0   # 彻底丢失所有先线的帧计数器
 maze_curve_memory = 0 # 记录进入迷宫后，小车是否经历过长达0.5秒以上的大弧线(圆环)
 maze_index = 0        # 迷宫进入计数器
 straight_frames = 0   # 连续对正直线的帧数，用于提速判断
+radar_already_done = False # 新增：记录当前迷宫是否已执行过雷达探测
 
 cam = camera.Camera(320, 240)
 disp = display.Display()
@@ -347,12 +348,10 @@ while 1:
                         post_turn_blind = 20
                 elif should_turn:
                     # 用户要求：第三次即将进入迷宫时，先进行雷达测障
-                    # 注：maze_index 在此处已经自增（如果是T字或Corner且flag_t=0）
-                    # 第三次进入相当于 maze_index == 3 (因为 0x55 逻辑触发在 flag_t 变 1 之后)
-                    # 或者我们在 flag_t 变 1 之前判定。
-                    # 根据逻辑，maze_index 在 T-junction 分支已经加到了 3
-                    if maze_index == 3 and flag_t == 1:
+                    # 增加 radar_already_done 判定，确保每个迷宫只测一次，防止在迷宫内反复探测
+                    if maze_index == 3 and flag_t == 1 and not radar_already_done:
                         state = "RADAR_RECOGNITION"
+                        radar_already_done = True 
                         # 连发10个0x55触发单片机雷达
                         serial0.write(bytes([0x55] * 10))
                         print(">>> 3rd Maze Entrance: Requesting Radar Scan...")
@@ -371,14 +370,18 @@ while 1:
             if rx_data:
                 if 0x11 in rx_data:
                     # 障碍物在左，执行右转
+                    if turn_direction == -1: # 修正账本：如果是从 T-junction 预设的左转进入，则需修正为右转 (+1)
+                        path_offset += 2
                     turn_direction = 1 
-                    print(">>> RADAR Result: Obstacle LEFT -> Turn RIGHT")
+                    print(">>> RADAR Result: Obstacle LEFT -> Turn RIGHT (Offset Fixed)")
                     state = "PRE_CORNER"
                     corner_push_count = 0
                 elif 0x99 in rx_data:
                     # 障碍物在右，执行左转
+                    if turn_direction == 1:  # 修正账本：如果是从 拐角或特殊情况 预设的右转进入
+                        path_offset -= 2
                     turn_direction = -1
-                    print(">>> RADAR Result: Obstacle RIGHT -> Turn LEFT")
+                    print(">>> RADAR Result: Obstacle RIGHT -> Turn LEFT (Offset Fixed)")
                     state = "PRE_CORNER"
                     corner_push_count = 0
 
@@ -424,7 +427,8 @@ while 1:
                 approach_latch = 0   # 清除一切进站时的锁死
                 lost_line_count = 0  # 重置脱轨计时器
                 # 如果这个转向使我们真正走出了迷宫，任务达成
-                # (不再在第二次强制清零，支持累加到 3 触发雷达检测)
+                if flag_t == 0:
+                    radar_already_done = False # 出迷宫后重置雷达标记
                 send_cmd(0, 0, 0, "Recovered")
             else:
                 # 间歇性旋转逻辑：旋一次，停 1.5 秒给视觉识别
