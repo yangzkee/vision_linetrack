@@ -8,6 +8,7 @@
 /* USER CODE END Header */
 #include "main.h"
 #include "dcar_ctrl.h"
+#include "radar_obstacle.h"
 #include <stdio.h>
 #include <string.h>
 
@@ -65,17 +66,6 @@ typedef enum {
 } MoveSequenceState_t;
 MoveSequenceState_t move_seq_state = SEQ_IDLE;
 
-typedef enum {
-  RADAR_TEST_IDLE,
-  RADAR_TEST_SAMPLING_ANGLE,
-  RADAR_TEST_COMPARE_ANGLE,
-  RADAR_TEST_DONE
-} RadarTestState_t;
-RadarTestState_t radar_test_state = RADAR_TEST_SAMPLING_ANGLE;
-
-int8_t pos_angle_cnt = 0;
-int8_t neg_angle_cnt = 0;
-
 float left_median_dist = 0.0f;
 float right_median_dist = 0.0f;
 float radar_samples[10];
@@ -118,51 +108,30 @@ int main(void) {
   HAL_UART_Receive_IT(&huart2, (uint8_t *)&uart2_rx_byte, 1);
   HAL_UART_Receive_IT(&huart3, (uint8_t *)&uart3_rx_byte, 1);
 
+  Radar_StartSession();
+
   /* Send Beijing Time via USART3 */
   char time_msg[] = "Beijing Time: 2026-03-24 11:13:56\r\n";
   HAL_UART_Transmit(&huart3, (uint8_t *)time_msg, strlen(time_msg), 100);
 
   while (1) {
-    /* 雷达角度测试逻辑 (原地读取10次角度，判断正负分布) */
-    if (radar_test_state != RADAR_TEST_IDLE) {
-      if (radar_test_state == RADAR_TEST_SAMPLING_ANGLE) {
-        radar_parsing_enabled = 1;
-        if (radar_data_ready) {
-          radar_data_ready = 0;
-          // 排除全0无效数据
-          if (radar_distance != 0.0f || radar_angle != 0.0f) {
-            if (radar_angle > 0.0f) {
-              pos_angle_cnt++;
-            } else if (radar_angle < 0.0f) {
-              neg_angle_cnt++;
-            }
-            sample_count++;
-            
-            if (sample_count >= 10) {
-              radar_parsing_enabled = 0;
-              radar_test_state = RADAR_TEST_COMPARE_ANGLE;
-            }
-          }
-        }
-      } else if (radar_test_state == RADAR_TEST_COMPARE_ANGLE) {
-        if (pos_angle_cnt > neg_angle_cnt) {
-          // 正数多，LED0 长亮
-          HAL_GPIO_WritePin(LED0_GPIO_Port, LED0_Pin, GPIO_PIN_RESET);
-        }
-        radar_test_state = RADAR_TEST_DONE;
-      } else if (radar_test_state == RADAR_TEST_DONE) {
-        // 负数多或相等，LED0 闪烁
-        if (neg_angle_cnt >= pos_angle_cnt) {
-          if (HAL_GetTick() - last_blink_tick >= 500) {
-            HAL_GPIO_TogglePin(LED0_GPIO_Port, LED0_Pin);
-            last_blink_tick = HAL_GetTick();
-          }
-        }
+    /* 使用封装后的雷达处理函数 */
+    RadarStatus_t radar_st = Radar_Update(radar_distance, radar_angle, &radar_data_ready);
+    
+    if (radar_st == RADAR_ST_POS_MAJOR) {
+      // 正数多，LED0 长亮
+      HAL_GPIO_WritePin(LED0_GPIO_Port, LED0_Pin, GPIO_PIN_RESET);
+    } else if (radar_st == RADAR_ST_NEG_MAJOR) {
+      // 负数多或相等，LED0 闪烁
+      if (HAL_GetTick() - last_blink_tick >= 500) {
+        HAL_GPIO_TogglePin(LED0_GPIO_Port, LED0_Pin);
+        last_blink_tick = HAL_GetTick();
       }
     }
 
-    /* 只有在 RADAR_TEST_IDLE 状态下才处理摄像头指令 */
-    if (radar_test_state == RADAR_TEST_IDLE && uart2_line_complete) {
+    /* 只有在非雷达测试状态下才处理摄像头指令 - 这里可以根据需要调整逻辑，
+       如果需要并存，可以移除 radar_st == RADAR_ST_IDLE 的判断 */
+    if (uart2_line_complete) {
       // 只有在空闲或完成锁定时才响指令
       if (move_seq_state == SEQ_IDLE || move_seq_state == SEQ_DONE) {
         int vx_int, vy_int, w_int;
