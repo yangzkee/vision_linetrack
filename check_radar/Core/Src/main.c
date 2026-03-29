@@ -67,19 +67,14 @@ MoveSequenceState_t move_seq_state = SEQ_IDLE;
 
 typedef enum {
   RADAR_TEST_IDLE,
-  RADAR_TEST_TURN_LEFT_30,
-  RADAR_TEST_WAIT_LEFT_DONE,
-  RADAR_TEST_DELAY_LEFT,
-  RADAR_TEST_SAMPLING_LEFT,
-  RADAR_TEST_TURN_RIGHT_60,
-  RADAR_TEST_WAIT_RIGHT_DONE,
-  RADAR_TEST_DELAY_RIGHT,
-  RADAR_TEST_SAMPLING_RIGHT,
-  RADAR_TEST_TURN_BACK_30,
-  RADAR_TEST_COMPARE,
+  RADAR_TEST_SAMPLING_ANGLE,
+  RADAR_TEST_COMPARE_ANGLE,
   RADAR_TEST_DONE
 } RadarTestState_t;
-RadarTestState_t radar_test_state = RADAR_TEST_TURN_LEFT_30;
+RadarTestState_t radar_test_state = RADAR_TEST_SAMPLING_ANGLE;
+
+int8_t pos_angle_cnt = 0;
+int8_t neg_angle_cnt = 0;
 
 float left_median_dist = 0.0f;
 float right_median_dist = 0.0f;
@@ -128,86 +123,37 @@ int main(void) {
   HAL_UART_Transmit(&huart3, (uint8_t *)time_msg, strlen(time_msg), 100);
 
   while (1) {
-    /* 雷达避障测试逻辑 (优先级高于巡线) */
+    /* 雷达角度测试逻辑 (原地读取10次角度，判断正负分布) */
     if (radar_test_state != RADAR_TEST_IDLE) {
-      if (radar_test_state == RADAR_TEST_TURN_LEFT_30) {
-        Dcar_SendRot(0.0f, 0.0f, -45.0f, 20.0f); // 左转 45
-        motion_done = 0;
-        radar_test_state = RADAR_TEST_WAIT_LEFT_DONE;
-      } else if (radar_test_state == RADAR_TEST_WAIT_LEFT_DONE) {
-        if (motion_done) {
-          motion_done = 0;
-          delay_start_tick = HAL_GetTick();
-          radar_test_state = RADAR_TEST_DELAY_LEFT;
-        }
-      } else if (radar_test_state == RADAR_TEST_DELAY_LEFT) {
-        if (HAL_GetTick() - delay_start_tick >= 500) {
-          radar_parsing_enabled = 1;
-          sample_count = 0;
-          radar_test_state = RADAR_TEST_SAMPLING_LEFT;
-        }
-      } else if (radar_test_state == RADAR_TEST_SAMPLING_LEFT) {
+      if (radar_test_state == RADAR_TEST_SAMPLING_ANGLE) {
+        radar_parsing_enabled = 1;
         if (radar_data_ready) {
           radar_data_ready = 0;
-          // 丢弃无效数据 (距离和角度均为0)
+          // 排除全0无效数据
           if (radar_distance != 0.0f || radar_angle != 0.0f) {
-            radar_samples[sample_count++] = radar_distance;
+            if (radar_angle > 0.0f) {
+              pos_angle_cnt++;
+            } else if (radar_angle < 0.0f) {
+              neg_angle_cnt++;
+            }
+            sample_count++;
+            
             if (sample_count >= 10) {
-              // 计算中位数
-              bubble_sort(radar_samples, 10);
-              left_median_dist = (radar_samples[4] + radar_samples[5]) / 2.0f;
               radar_parsing_enabled = 0;
-              radar_test_state = RADAR_TEST_TURN_RIGHT_60;
+              radar_test_state = RADAR_TEST_COMPARE_ANGLE;
             }
           }
         }
-      } else if (radar_test_state == RADAR_TEST_TURN_RIGHT_60) {
-        Dcar_SendRot(0.0f, 0.0f, 90.0f, 20.0f); // 右转 90 (到达相对原位 +45)
-        motion_done = 0;
-        radar_test_state = RADAR_TEST_WAIT_RIGHT_DONE;
-      } else if (radar_test_state == RADAR_TEST_WAIT_RIGHT_DONE) {
-        if (motion_done) {
-          motion_done = 0;
-          delay_start_tick = HAL_GetTick();
-          radar_test_state = RADAR_TEST_DELAY_RIGHT;
+      } else if (radar_test_state == RADAR_TEST_COMPARE_ANGLE) {
+        if (pos_angle_cnt > neg_angle_cnt) {
+          // 正数多，LED0 长亮
+          HAL_GPIO_WritePin(LED0_GPIO_Port, LED0_Pin, GPIO_PIN_RESET);
         }
-      } else if (radar_test_state == RADAR_TEST_DELAY_RIGHT) {
-        if (HAL_GetTick() - delay_start_tick >= 500) {
-          radar_parsing_enabled = 1;
-          sample_count = 0;
-          radar_test_state = RADAR_TEST_SAMPLING_RIGHT;
-        }
-      } else if (radar_test_state == RADAR_TEST_SAMPLING_RIGHT) {
-        if (radar_data_ready) {
-          radar_data_ready = 0;
-          // 丢弃无效数据
-          if (radar_distance != 0.0f || radar_angle != 0.0f) {
-            radar_samples[sample_count++] = radar_distance;
-            if (sample_count >= 10) {
-              bubble_sort(radar_samples, 10);
-              right_median_dist = (radar_samples[4] + radar_samples[5]) / 2.0f;
-              radar_parsing_enabled = 0;
-              radar_test_state = RADAR_TEST_TURN_BACK_30;
-            }
-          }
-        }
-      } else if (radar_test_state == RADAR_TEST_TURN_BACK_30) {
-        Dcar_SendRot(0.0f, 0.0f, -45.0f, 20.0f); // 回到原位 (左转 45)
-        motion_done = 0;
-        radar_test_state = RADAR_TEST_COMPARE;
-      } else if (radar_test_state == RADAR_TEST_COMPARE) {
-        if (motion_done) {
-          motion_done = 0;
-          if (right_median_dist > left_median_dist) {
-            // 右边空间大，LED0 长亮 (RESET 为亮)
-            HAL_GPIO_WritePin(LED0_GPIO_Port, LED0_Pin, GPIO_PIN_RESET);
-          }
-          radar_test_state = RADAR_TEST_DONE;
-        }
+        radar_test_state = RADAR_TEST_DONE;
       } else if (radar_test_state == RADAR_TEST_DONE) {
-        // 左边空间大或相等时，LED1秒闪烁
-        if (left_median_dist >= right_median_dist) {
-          if (HAL_GetTick() - last_blink_tick >= 1000) {
+        // 负数多或相等，LED0 闪烁
+        if (neg_angle_cnt >= pos_angle_cnt) {
+          if (HAL_GetTick() - last_blink_tick >= 500) {
             HAL_GPIO_TogglePin(LED0_GPIO_Port, LED0_Pin);
             last_blink_tick = HAL_GetTick();
           }
