@@ -16,9 +16,11 @@ TURN_W = 45      # 基础转弯角速度
 
 # --- 色块检测参数 (对齐 junction_recognition.py) ---
 BLACK_THRESHOLDS = [[0, 30, -15, 15, -15, 15]]
+RED_THRESHOLDS = [[0, 80, 40, 100, -20, 80]]  # 红色色块阈值
 AREA_THRESHOLD = 600
 PIXELS_THRESHOLD = 600
 WIDTH_THRESHOLD = 100
+EMERGENCY_STOP_AREA = (320 * 240) // 2       # 占据屏幕一半以上的面积 (约 38400)
 
 # --- 状态机变量 ---
 state = "TRACKING" # TRACKING, WAIT_FOR_CONFIRM, RADAR_RECOGNITION, PRE_CORNER, PIVOTING
@@ -160,6 +162,18 @@ while 1:
         if post_turn_blind > 0:
             post_turn_blind -= 1
             
+        # --- 紧急停止: 红色色块检测 ---
+        # 只要红色色块面积超过一半，强制常发停车指令，不分状态
+        red_blobs = img.find_blobs(RED_THRESHOLDS, area_threshold=5000, pixels_threshold=5000, merge=True)
+        total_red_area = sum([b.pixels() for b in red_blobs])
+        if total_red_area >= EMERGENCY_STOP_AREA:
+            send_cmd(0, 0, 0, "RED_STOP")
+            img.draw_string(10, 80, "EMERGENCY STOP: RED!", color=image.COLOR_RED, scale=2.0)
+            img.draw_rect(0, 0, 320, 240, color=image.COLOR_RED, thickness=5)
+            last_send_time = current_time
+            disp.show(img)
+            continue
+
         if state == "TRACKING":
             if approach_latch > 0:
                 approach_latch -= 1
