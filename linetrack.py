@@ -11,7 +11,7 @@ ANGLE_THRESHOLD = 8 # 角度阈值，小于该值认为是对准直线
 KP_POS = 0.45    
 KP_ROT = 0.70    
 last_send_time = 0
-SEND_INTERVAL = 100  
+SEND_INTERVAL = 50  
 TURN_W = 70      # 基础转弯角速度
 
 # --- 色块检测参数 ---
@@ -64,7 +64,7 @@ while 1:
     for a in lines:
         theta = a.theta()
         is_vert = abs(theta) < 30 or abs(theta - 180) < 30
-        is_horiz = abs(theta - 90) < 30
+        is_horiz = abs(theta - 90) < 10
         
         if is_vert:
             score = a.length() + a.y1() + 0.2 * a.x1()
@@ -114,7 +114,19 @@ while 1:
                     state = "PRE_CORNER"
                     corner_push_count = 0
             else:
-                send_cmd(0, 0, 0, "Stop")
+                # 正常巡线状态下丢线，进入后退找线模式
+                state = "LOST_LINE"
+                print(">>> WARNING: Line Lost, Switching to LOST_LINE")
+
+        elif state == "LOST_LINE":
+            if best_vertical:
+                # 找到线了，恢复巡线
+                state = "TRACKING"
+                send_cmd(0, 0, 0, "Found Line")
+            else:
+                # 没找到线，继续后退 (Vy = -10.0, 约等于 10cm/s)
+                # 每 100ms 发送一次，直到找到线
+                send_cmd(0, -10, 0, "Backing up")
 
         elif state == "PRE_CORNER":
             if best_vertical:
@@ -141,7 +153,7 @@ while 1:
                 send_cmd(vx, vy, w, "Approach")
             else:
                 # 竖线消失！进入“最后五次冲刺”逻辑
-                if corner_push_count < 10:
+                if corner_push_count < 20:
                     send_cmd(0, 20, 0, "Last_Pushes")
                     corner_push_count += 1
                 else:
