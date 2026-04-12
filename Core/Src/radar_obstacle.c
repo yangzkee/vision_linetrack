@@ -79,14 +79,11 @@ void Radar_UpdateObstacleScan(void) {
   if (radar_scan_state == RADAR_SCAN_TURN_LEFT_45) {
     Dcar_SendRot(0.0f, 0.0f, -45.0f, 20.0f);
     motion_done = 0;
-    delay_start_tick = HAL_GetTick(); // 新增：记录启动瞬间
     radar_scan_state = RADAR_SCAN_WAIT_LEFT_DONE;
   }
   // 2. 等待左转停稳
   else if (radar_scan_state == RADAR_SCAN_WAIT_LEFT_DONE) {
-    /* 强制多等 300ms 忽略启动时刻的反馈，确保捕捉到真正的“左转已完成”信号，加 3000ms 超时保护 */
-    if ((motion_done && (HAL_GetTick() - delay_start_tick >= 300)) || 
-        (HAL_GetTick() - delay_start_tick >= 3000)) {
+    if (motion_done) {
       motion_done = 0;
       delay_start_tick = HAL_GetTick();
       radar_scan_state = RADAR_SCAN_DELAY_LEFT;
@@ -126,14 +123,11 @@ void Radar_UpdateObstacleScan(void) {
   else if (radar_scan_state == RADAR_SCAN_TURN_RIGHT_90) {
     Dcar_SendRot(0.0f, 0.0f, 90.0f, 20.0f);
     motion_done = 0;
-    delay_start_tick = HAL_GetTick(); // 新增：记录右转启动瞬间
     radar_scan_state = RADAR_SCAN_WAIT_RIGHT_DONE;
   }
   // 6. 等待右转停稳
   else if (radar_scan_state == RADAR_SCAN_WAIT_RIGHT_DONE) {
-    /* 强制等待 300ms 忽略启动反馈，加 3000ms 超时保护 */
-    if ((motion_done && (HAL_GetTick() - delay_start_tick >= 300)) || 
-        (HAL_GetTick() - delay_start_tick >= 3000)) {
+    if (motion_done) {
       motion_done = 0;
       delay_start_tick = HAL_GetTick();
       radar_scan_state = RADAR_SCAN_DELAY_RIGHT;
@@ -173,15 +167,16 @@ void Radar_UpdateObstacleScan(void) {
   else if (radar_scan_state == RADAR_SCAN_TURN_BACK_45) {
     Dcar_SendRot(0.0f, 0.0f, -45.0f, 20.0f);
     motion_done = 0;
-    delay_start_tick = HAL_GetTick(); // 新增：记录回正启动瞬间
     radar_scan_state = RADAR_SCAN_COMPARE;
   }
   // 10. 确认复位结束并给出反馈
   else if (radar_scan_state == RADAR_SCAN_COMPARE) {
-    /* 强制等待 300ms 忽略启动反馈，确保真正回正完成后再跳转到 DONE，加 3000ms 超时保护 */
-    if ((motion_done && (HAL_GetTick() - delay_start_tick >= 300)) || 
-        (HAL_GetTick() - delay_start_tick >= 3000)) {
+    if (motion_done) {
       motion_done = 0;
+      if (right_median_dist > left_median_dist) {
+        HAL_GPIO_WritePin(LED0_GPIO_Port, LED0_Pin,
+                          GPIO_PIN_RESET); // 右边大，LED0 常亮
+      }
       radar_scan_state = RADAR_SCAN_DONE;
     }
   }
@@ -189,7 +184,7 @@ void Radar_UpdateObstacleScan(void) {
   else if (radar_scan_state == RADAR_SCAN_DONE) {
     if (left_median_dist >= right_median_dist) {
       if (HAL_GetTick() - last_blink_tick >= 1000) {
-        // HAL_GPIO_TogglePin(LED0_GPIO_Port, LED0_Pin); // 已根据用户要求禁用扫描结果灯
+        HAL_GPIO_TogglePin(LED0_GPIO_Port, LED0_Pin);
         last_blink_tick = HAL_GetTick();
       }
     }
