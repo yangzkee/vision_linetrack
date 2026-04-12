@@ -62,6 +62,7 @@ volatile uint8_t uart2_line_complete = 0;
 uint32_t start_move_tick = 0;     /* 第一次收到Maix消息的时间戳 */
 uint8_t is_timer_running = 0;    /* 计时器是否已启动的标志位 */
 uint32_t total_move_duration = 0; /* 实时累计的运动总时间 (ms) */
+uint32_t last_lora_test_tick = 0;  /* 用于LoRa测试的心跳计时器 */
 
 
 /* UART1 Receive Buffer (from Chassis) */
@@ -89,6 +90,8 @@ uint8_t radar_response_ready = 0;
 /* Control States */
 typedef enum { ODOM_IDLE, ODOM_REQUESTED, ODOM_DONE } OdomTaskState_t;
 OdomTaskState_t odom_task_state = ODOM_IDLE;
+volatile uint8_t maze_enter_flag = 0;      // 进入迷宫的触发标志
+volatile uint8_t maze_enter_count = 0;     // 进入迷宫的脉冲计数
 
 typedef enum {
   SEQ_IDLE,
@@ -119,6 +122,7 @@ MoveSequenceState_t move_seq_state = SEQ_IDLE;
 uint8_t stop_cmd_count = 0;
 uint16_t corner_count = 0;
 uint8_t was_blind_turning = 0;
+char maze_start_time[32] = {0}; // 用于存储进入迷宫的北京时间
 
 /* USER CODE END PV */
 
@@ -205,8 +209,25 @@ int main(void)
 
         /* 将 0-100 的百分比映射到底盘底层需要的数值 (保持与原逻辑一致) */
         Dcar_SendVel((vx_in / 100.0f) * 40.0f, (vy_in / 100.0f) * 40.0f, w_in);
+      } 
+      if (maze_enter_flag) {
+        /* 收到即将进入迷宫的脉冲信号，主动请求北京时间 */
+        maze_enter_flag = 0;
+        uint8_t req_pulse[10];
+        memset(req_pulse, 0x77, 10); // 发送10个0x77作为对时请求
+        HAL_UART_Transmit(&huart2, req_pulse, 10, 100);
       }
-      uart2_line_complete = 0;
+      if (uart2_line_complete) {
+        if (strncmp((char *)uart2_rx_buf, "TIME:", 5) == 0) {
+          /* 收到时间回传，存入变量 */
+          strncpy(maze_start_time, (char *)uart2_rx_buf + 5, sizeof(maze_start_time) - 1);
+
+          /* 通过 LoRa 模块 (huart4) 转发北京时间 */
+          HAL_UART_Transmit(&huart4, (uint8_t *)maze_start_time, strlen(maze_start_time), 100);
+          HAL_UART_Transmit(&huart4, (uint8_t *)"\r\n", 2, 10);
+        }
+        uart2_line_complete = 0;
+      }
     }
 
     /* 实时更新运动总时长 */
@@ -321,6 +342,15 @@ int main(void)
         Radar_Reset();
       }
     }
+
+    /* --- LoRa 模块独立测试逻辑 (已屏蔽) ---
+    uint32_t current_tick = HAL_GetTick();
+    if (current_tick - last_lora_test_tick >= 1000) {
+      last_lora_test_tick = current_tick;
+      char *test_msg = "hello\r\n";
+      HAL_UART_Transmit(\u0026huart4, (uint8_t *)test_msg, strlen(test_msg), 10);
+    }
+    */
 
     HAL_Delay(10);
   }
@@ -481,7 +511,7 @@ static void MX_UART4_Init(void)
 
   /* USER CODE END UART4_Init 1 */
   huart4.Instance = UART4;
-  huart4.Init.BaudRate = 9600;
+  huart4.Init.BaudRate = 115200;
   huart4.Init.WordLength = UART_WORDLENGTH_8B;
   huart4.Init.StopBits = UART_STOPBITS_1;
   huart4.Init.Parity = UART_PARITY_NONE;
@@ -537,6 +567,13 @@ void HAL_UART_RxCpltCallback(UART_HandleTypeDef *huart) {
       if (radar_trigger_count >= 5) {
         radar_requested = 1;
         radar_trigger_count = 0;
+      }
+    } else if (uart2_rx_byte == 0x66) {
+      /* 识别进入迷宫的脉冲信号 */
+      maze_enter_count++;
+      if (maze_enter_count >= 5) {
+        maze_enter_flag = 1;
+        maze_enter_count = 0;
       }
     } else {
       radar_trigger_count = 0; // 若中间穿插了其他字符，重置计数

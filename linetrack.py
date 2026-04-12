@@ -1,4 +1,5 @@
 from maix import camera, display, image, uart, time
+import time as system_time
 import math
 
 # 初始化串口
@@ -13,9 +14,11 @@ KP_ROT = 0.4
 last_send_time = 0
 SEND_INTERVAL = 50  
 TURN_W = 45      # 基础转弯角速度
+ROUND_DETECT_MEMORY = 10
+ROUND_LOCK_MS = 1500  # 圆弧迷宫锁定 1.5 秒
 
-# --- 色块检测参数 (对齐 junction_recognition.py) ---
-BLACK_THRESHOLDS = [[0, 30, -15, 15, -15, 15]]
+# --- 色块检测参数 (适当放宽黑色阈值以增强识别稳定性) ---
+BLACK_THRESHOLDS = [[0, 35, -15, 15, -15, 15]]
 RED_THRESHOLDS = [[0, 80, 40, 100, -20, 80]]  # 红色色块阈值
 AREA_THRESHOLD = 600
 PIXELS_THRESHOLD = 600
@@ -24,6 +27,14 @@ EMERGENCY_STOP_AREA = (320 * 240) // 2       # 占据屏幕一半以上的面积
 
 # --- 状态机变量 ---
 state = "TRACKING" # TRACKING, WAIT_FOR_CONFIRM, RADAR_RECOGNITION, PRE_CORNER, PIVOTING
+current_beijing_time = "" # 用于存储北京时间的变量
+
+def get_beijing_time():
+    """获取当前的北京时间字符串"""
+    lt = system_time.localtime()
+    return "{:04d}-{:02d}-{:02d} {:02d}:{:02d}:{:02d}".format(
+        lt[0], lt[1], lt[2], lt[3], lt[4], lt[5]
+    )
 flag_t = 0            # T字路口标志位
 path_offset = 0       # 路径偏差参数
 wait_start_time = 0   # 确认阶段开始时间
@@ -43,6 +54,7 @@ maze_curve_memory = 0 # 记录进入迷宫后，小车是否经历过长达0.5�
 maze_index = 0        # 迷宫进入计数器
 straight_frames = 0   # 连续对正直线的帧数，用于提速判断
 radar_already_done = False # 新增：记录当前迷宫是否已执行过雷达探测
+round_lock_start_time = -1 # 记录圆弧迷宫锁定开始时间(ms)
 
 cam = camera.Camera(320, 240)
 disp = display.Display()
@@ -55,6 +67,7 @@ def send_cmd(vx, vy, w, label="sent"):
 
 while 1:
     img = cam.read()
+    current_time = time.time_ms()
     
     # 0. 左右区域检测 (根据测试，将触发线稍微往上提到 y=90)
     left_blobs = img.find_blobs(BLACK_THRESHOLDS, roi=(0, 90, 160, 150), 
@@ -133,6 +146,15 @@ while 1:
             if flag_t == 1:
                 maze_curve_memory += 1
 
+    # 圆弧迷宫锁定计时：检测到圆弧后开始按真实时间计时
+    if flag_t == 1 and maze_curve_memory > ROUND_DETECT_MEMORY:
+        if round_lock_start_time < 0:
+            round_lock_start_time = current_time
+    elif flag_t == 0:
+        round_lock_start_time = -1
+
+    round_exit_ready = round_lock_start_time >= 0 and (current_time - round_lock_start_time >= ROUND_LOCK_MS)
+
     # 可视化显示
     # 可视化调试
     if best_vertical:
@@ -141,23 +163,25 @@ while 1:
     img.draw_string(10, 10, "State:{} Flag:{} Param:{} Ahead:{}".format(state, flag_t, path_offset, has_ahead), image.COLOR_GREEN, scale=1.2)
     img.draw_string(10, 210, "L_W:{}".format(max_left_w), color=image.COLOR_GREEN)
     img.draw_string(170, 210, "R_W:{}".format(max_right_w), color=image.COLOR_BLUE)
-    if approaching_junction and post_turn_blind == 0 and flag_t != 0 and maze_curve_memory <= 10:
+    if approaching_junction and post_turn_blind == 0 and flag_t != 0 and maze_curve_memory <= ROUND_DETECT_MEMORY:
         approach_latch = 20 # 仅在直线迷宫路口(flag!=0且无弧线记忆)时锁定，防止闪烁！
     if approach_latch > 0:
         img.draw_string(160, 10, "APPROACH LOCK!", color=image.COLOR_RED, scale=1.2)
         
     # --- 迷宫识别可视化 ---
-    if maze_curve_memory > 50:
+    if round_exit_ready:
         img.draw_string(10, 40, "EXIT READY!", color=image.COLOR_RED, scale=1.5)
-    elif maze_curve_memory > 10:
-        img.draw_string(10, 40, "ROUND MAZE (Locked:{}s)".format(int((50-maze_curve_memory)*0.05)), color=image.COLOR_GREEN, scale=1.2)
+    elif round_lock_start_time >= 0:
+        remaining_ms = ROUND_LOCK_MS - (current_time - round_lock_start_time)
+        if remaining_ms < 0:
+            remaining_ms = 0
+        img.draw_string(10, 40, "ROUND MAZE (Locked:{:.1f}s)".format(remaining_ms / 1000.0), color=image.COLOR_GREEN, scale=1.2)
         
     if has_left: img.draw_rect(0, 90, 160, 150, color=image.COLOR_GREEN, thickness=2)
     if has_right: img.draw_rect(160, 90, 160, 150, color=image.COLOR_BLUE, thickness=2)
     # 绘制远端检测框 (倍宽，略微减小高度以防干扰)
     img.draw_rect(80, 0, 160, 60, color=image.COLOR_YELLOW if has_ahead else image.COLOR_GRAY, thickness=2)
      # 2. 状态机逻辑处理
-    current_time = time.time_ms()
     if current_time - last_send_time >= SEND_INTERVAL:
         if post_turn_blind > 0:
             post_turn_blind -= 1
@@ -216,8 +240,8 @@ while 1:
                             will_turn = True
                         
                         # 2. 圆弧迷宫特权：同向寻找出口 (左进左出，右进右出)
-                        # 用户要求：锁定 2 秒。只有经历了大圆弧（记忆累积 > 50），才允许停车找出口！
-                        if maze_curve_memory > 50:
+                        # 圆弧迷宫特权：锁定时间到后，允许同向出环
+                        if round_exit_ready:
                             if (path_offset < 0 and has_left) or (path_offset > 0 and has_right):
                                 will_turn = True
                             
@@ -286,19 +310,23 @@ while 1:
                         turn_direction = -1
                         if flag_t == 0: # 仅当真正从赛道外部“切入”迷宫时，增加迷宫计数器
                             maze_index += 1
+                            # 通知单片机：即将进入迷宫 (采用10字节脉冲，提高稳定性)
+                            serial0.write(bytes([0x66] * 10))
                         flag_t = 1
                         path_offset -= 1
                         maze_curve_memory = 0 # 每次新进迷宫，清空弧线记忆！
+                        round_lock_start_time = -1
                     else:
                         # 确认为 双侧线十字路口出口
                         if flag_t == 1 and path_offset != 0:
                             should_turn = True
-                            if maze_curve_memory > 50:
-                                # === 圆形迷宫逻辑：大圈绕够 2秒了，左进左出 (同向) ===
+                            if round_exit_ready:
+                                # === 圆形迷宫逻辑：锁定 1.5 秒到后，左进左出 (同向) ===
                                 turn_direction = -1 if path_offset < 0 else 1
                                 path_offset = 0 # 直接归零出圈
                                 flag_t = 0
                                 maze_curve_memory = 0
+                                round_lock_start_time = -1
                             else:
                                 # === 方形迷宫逻辑：无弧线，左进右出(反向抵消) ===
                                 turn_direction = 1 if path_offset < 0 else -1
@@ -320,13 +348,15 @@ while 1:
                             if path_offset == 0: 
                                 flag_t = 0
                                 maze_curve_memory = 0
-                        elif path_offset < 0 and maze_curve_memory > 50:
-                            # ！！！圆形红线出口条件：大弧线攒够 2 秒后，允许同向转出 ！！！
+                                round_lock_start_time = -1
+                        elif path_offset < 0 and round_exit_ready:
+                            # ！！！圆形红线出口条件：锁定 1.5 秒后，允许同向转出 ！！！
                             should_turn = True
                             turn_direction = -1
                             path_offset = 0 # 强制宣告出圈！
                             flag_t = 0
                             maze_curve_memory = 0
+                            round_lock_start_time = -1
                 elif voted_right:
                     if not voted_ahead:
                         # 确认为 拐角
@@ -343,13 +373,15 @@ while 1:
                             if path_offset == 0: 
                                 flag_t = 0
                                 maze_curve_memory = 0
-                        elif path_offset > 0 and maze_curve_memory > 50:
-                            # ！！！圆形特权：原来右拐进来，经过大圆弧攒够 2秒，遇到右单边同向转出 ！！！
+                                round_lock_start_time = -1
+                        elif path_offset > 0 and round_exit_ready:
+                            # ！！！圆形特权：原来右拐进来，锁定 1.5 秒后，遇到右单边同向转出 ！！！
                             should_turn = True
                             turn_direction = 1
                             path_offset = 0
                             flag_t = 0
                             maze_curve_memory = 0
+                            round_lock_start_time = -1
                 
                 if not voted_left and not voted_right:
                     # 1. 连前提竖线都没有 (彻底冲脱轨了) 
@@ -376,11 +408,20 @@ while 1:
                     state = "TRACKING"
                     post_turn_blind = 20 # 决定直行通过后，设置盲区 1秒(20帧) 把路口开过去，防止无限卡死在等待判定中
 
-        elif state == "RADAR_RECOGNITION":
+        # --- 全局串口指令处理 (如：响应单片机的时间请求) ---
+        rx_data = serial0.read()
+        if rx_data:
+            if 0x77 in rx_data:
+                # 收到单片机发出的 0x77 请求脉冲，执行“三连发”保证正确性
+                for _ in range(3):
+                    serial0.write_str("TIME:" + get_beijing_time() + "\n")
+                    time.sleep_ms(10) # 留出 10ms 间隔给单片机解析
+                print(">>> Time Triple-Synced to MCU: {}".format(get_beijing_time()))
+
+        if state == "RADAR_RECOGNITION":
             # 连发停止指令确保小车站稳
             send_cmd(0, 0, 0, "Wait_Radar")
-            # 读取单片机回传
-            rx_data = serial0.read()
+            # 读取单片机回传 (此处复用全局读取的 rx_data)
             if rx_data:
                 if 0x11 in rx_data:
                     # 障碍物在左，执行右转
