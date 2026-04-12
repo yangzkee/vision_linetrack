@@ -1,0 +1,23 @@
+# Build outputs
+build/
+*.o
+*.d
+*.lst
+*.map
+*.elf
+*.hex
+*.bin
+
+# Keil outputs
+MDK-ARM/*/
+MDK-ARM/Listings/
+MDK-ARM/Objects/
+*.uvguix.*
+*.uvoptx
+
+# OS specific
+.DS_Store
+
+# User-specific CubeMX files
+*.launch
+.mxproject
