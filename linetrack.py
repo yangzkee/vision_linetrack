@@ -6,7 +6,7 @@ import math
 serial0 = uart.UART("/dev/ttyS0", 115200)
 
 # --- 麦轮控制参数 ---
-VY_STRAIGHT = 80.0  # 向前速度恒定为 20
+VY_STRAIGHT = 100.0  # 向前速度恒定为 20
 VY_CURVE = 20.0     # 弯道速度也设为 20
 ANGLE_THRESHOLD = 30 # 角度阈值，小于该值认为是对准直线
 KP_POS = 0.4
@@ -55,6 +55,8 @@ maze_index = 0        # 迷宫进入计数器
 straight_frames = 0   # 连续对正直线的帧数，用于提速判断
 radar_already_done = False # 新增：记录当前迷宫是否已执行过雷达探测
 round_lock_start_time = -1 # 记录圆弧迷宫锁定开始时间(ms)
+is_between_corner_and_maze = False # 标记：是否处于“第一个拐角之后、进入第一个迷宫之前”
+is_first_zone = True               # 新增：标记是否处于“最开始的第一段直线路段” (对应 111 工程逻辑)
 
 cam = camera.Camera(320, 240)
 disp = display.Display()
@@ -113,12 +115,17 @@ while 1:
                                  area_threshold=500, merge=True)
     has_ahead = len(ahead_blobs) > 0
 
-    # 针对小圆弧的专门优化 (根据 flag_t 动态调整)：
-    # 当 flag_t == 0 (不在迷宫内) 时，放宽各项限制以捕捉曲线。
-    # 当 flag_t == 1 (在迷宫内寻找出口) 时，收紧限制以排除细小干扰。
-    if flag_t == 0:
+    # 针对第一个拐角后曲线的专门优化：
+    # 当处于第一个拐角和第一个迷宫之间时 (is_between_corner_and_maze 为 True)，放宽限制捕获强曲线。
+    # 其他时候 (包括迷宫内 flag_t=1 以及其他赛道路段) 都使用收紧后的 Tight 模式以防干扰。
+    if is_first_zone:
+        # 完全匹配 111 工程：极度收紧，过滤一切杂讯，只找最粗最长的直线
+        lines = img.find_lines(threshold=1500)
+    elif is_between_corner_and_maze:
+        # 放宽门槛：捕获曲线和弧线中的直线分量，消除 30~60 度死区
         lines = img.find_lines(threshold=600, theta_margin=40, rho_margin=30, x_stride=1)
     else:
+        # 其他时候（迷宫内及后续路段）：使用当前项目的默认平衡基准
         lines = img.find_lines(threshold=800)
     
     best_vertical = None
@@ -128,14 +135,14 @@ while 1:
     for a in lines:
         theta = a.theta()
         
-        # 【根据 flag_t 动态调整线段判定阈值】
-        if flag_t == 0:
+        # 【根据巡线阶段动态调整线段判定阈值】
+        if is_between_corner_and_maze:
             # 放宽容忍度，消除圆弧的 30°~60° 死区
             is_vert = abs(theta) < 50 or abs(theta - 180) < 50
             is_horiz = abs(theta - 90) < 40
             min_y_req = 60
         else:
-            # 在迷宫内恢复原来极严的判定标准
+            # 在初始直道 (is_first_zone) 或迷宫模式下，保持严苛标准
             is_vert = abs(theta) < 30 or abs(theta - 180) < 30
             is_horiz = abs(theta - 90) < 30
             min_y_req = 100
@@ -327,6 +334,8 @@ while 1:
                         turn_direction = -1
                         if flag_t == 0: # 仅当真正从赛道外部“切入”迷宫时，增加迷宫计数器
                             maze_index += 1
+                            is_first_zone = False              # 安全兜底
+                            is_between_corner_and_maze = False # 已经切入迷宫，结束放宽阈值模式
                             # 通知单片机：即将进入迷宫 (采用10字节脉冲，提高稳定性)
                             serial0.write(bytes([0x66] * 10))
                         flag_t = 1
@@ -428,7 +437,11 @@ while 1:
         # --- 全局串口指令处理 (如：响应单片机的时间请求) ---
         rx_data = serial0.read()
         if rx_data:
-            if 0x77 in rx_data:
+            # 方便确认 python 是否收到了雷达回传
+            if state == "RADAR_RECOGNITION":
+                print(">>> RX DATA (Radar Wait):", rx_data)
+
+            if 0x77 in rx_data or b'\x77' in rx_data:
                 # 收到单片机发出的 0x77 请求脉冲，执行“三连发”保证正确性
                 for _ in range(3):
                     serial0.write_str("TIME:" + get_beijing_time() + "\n")
@@ -440,7 +453,8 @@ while 1:
             send_cmd(0, 0, 0, "Wait_Radar")
             # 读取单片机回传 (此处复用全局读取的 rx_data)
             if rx_data:
-                if 0x11 in rx_data:
+                # 兼容 bytes/int 匹配
+                if 0x11 in rx_data or b'\x11' in rx_data:
                     # 障碍物在左，执行右转
                     if turn_direction == -1: # 修正账本：如果是从 T-junction 预设的左转进入，则需修正为右转 (+1)
                         path_offset += 2
@@ -448,7 +462,7 @@ while 1:
                     print(">>> RADAR Result: Obstacle LEFT -> Turn RIGHT (Offset Fixed)")
                     state = "PRE_CORNER"
                     corner_push_count = 0
-                elif 0x99 in rx_data:
+                elif 0x99 in rx_data or b'\x99' in rx_data:
                     # 障碍物在右，执行左转
                     if turn_direction == 1:  # 修正账本：如果是从 拐角或特殊情况 预设的右转进入
                         path_offset -= 2
@@ -501,6 +515,9 @@ while 1:
                 # 如果这个转向使我们真正走出了迷宫，任务达成
                 if flag_t == 0:
                     radar_already_done = False # 出迷宫后重置雷达标记
+                    if maze_index == 0:
+                        is_first_zone = False # 结束第一个直道区域
+                        is_between_corner_and_maze = True # 开启第一个拐角后的曲线放宽模式
                 send_cmd(0, 0, 0, "Recovered")
             else:
                 # 间歇性旋转逻辑：旋一次，停 2.5 秒给视觉识别

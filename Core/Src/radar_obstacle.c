@@ -84,8 +84,9 @@ void Radar_UpdateObstacleScan(void) {
   }
   // 2. 等待左转停稳
   else if (radar_scan_state == RADAR_SCAN_WAIT_LEFT_DONE) {
-    /* 强制多等 300ms 忽略启动时刻的反馈，确保捕捉到真正的“左转已完成”信号 */
-    if (motion_done && (HAL_GetTick() - delay_start_tick >= 300)) {
+    /* 强制多等 300ms 忽略启动时刻的反馈，确保捕捉到真正的“左转已完成”信号，加 3000ms 超时保护 */
+    if ((motion_done && (HAL_GetTick() - delay_start_tick >= 300)) || 
+        (HAL_GetTick() - delay_start_tick >= 3000)) {
       motion_done = 0;
       delay_start_tick = HAL_GetTick();
       radar_scan_state = RADAR_SCAN_DELAY_LEFT;
@@ -130,8 +131,9 @@ void Radar_UpdateObstacleScan(void) {
   }
   // 6. 等待右转停稳
   else if (radar_scan_state == RADAR_SCAN_WAIT_RIGHT_DONE) {
-    /* 强制等待 300ms 忽略启动反馈 */
-    if (motion_done && (HAL_GetTick() - delay_start_tick >= 300)) {
+    /* 强制等待 300ms 忽略启动反馈，加 3000ms 超时保护 */
+    if ((motion_done && (HAL_GetTick() - delay_start_tick >= 300)) || 
+        (HAL_GetTick() - delay_start_tick >= 3000)) {
       motion_done = 0;
       delay_start_tick = HAL_GetTick();
       radar_scan_state = RADAR_SCAN_DELAY_RIGHT;
@@ -176,8 +178,9 @@ void Radar_UpdateObstacleScan(void) {
   }
   // 10. 确认复位结束并给出反馈
   else if (radar_scan_state == RADAR_SCAN_COMPARE) {
-    /* 强制等待 300ms 忽略启动反馈，确保真正回正完成后再跳转到 DONE */
-    if (motion_done && (HAL_GetTick() - delay_start_tick >= 300)) {
+    /* 强制等待 300ms 忽略启动反馈，确保真正回正完成后再跳转到 DONE，加 3000ms 超时保护 */
+    if ((motion_done && (HAL_GetTick() - delay_start_tick >= 300)) || 
+        (HAL_GetTick() - delay_start_tick >= 3000)) {
       motion_done = 0;
       radar_scan_state = RADAR_SCAN_DONE;
     }

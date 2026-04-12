@@ -205,7 +205,11 @@ int main(void)
         float w_in = (float)w_int / 100.0f; // 还原 Maix 发来时乘的 100
 
         /* 将 0-100 的百分比映射到底盘底层需要的数值 (保持与原逻辑一致) */
-        Dcar_SendVel((vx_in / 100.0f) * 40.0f, (vy_in / 100.0f) * 40.0f, w_in);
+        /* 屏蔽雷达避障期间视觉发来的干扰 (防拉扯) */
+        if (Radar_GetScanState() == RADAR_SCAN_IDLE || Radar_GetScanState() == RADAR_SCAN_DONE) {
+             Dcar_SendVel((vx_in / 100.0f) * 40.0f, (vy_in / 100.0f) * 40.0f, w_in);
+        }
+
       }
       if (maze_enter_flag) {
         /* 收到即将进入迷宫的脉冲信号，主动请求北京时间 */
@@ -261,8 +265,9 @@ int main(void)
         }
       }
 
-      uint8_t resp_buf[3] = {resp_byte, resp_byte, resp_byte};
-      HAL_UART_Transmit(&huart2, resp_buf, 3, 100);
+      uint8_t resp_buf[10];
+      memset(resp_buf, resp_byte, 10);
+      HAL_UART_Transmit(&huart2, resp_buf, 10, 100);
       Radar_Reset();
     }
 
