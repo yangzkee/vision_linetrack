@@ -116,6 +116,12 @@ MoveSequenceState_t move_seq_state = SEQ_IDLE;
 uint8_t stop_cmd_count = 0;
 uint16_t corner_count = 0;
 uint8_t was_blind_turning = 0;
+
+uint32_t cam_start_time_ms = 0;
+uint8_t has_cam_started = 0;
+
+uint8_t pending_lora_type = 0; // 1: LAP, 2: STOP
+uint32_t pending_lora_time_ms = 0;
 /* USER CODE END PV */
 
 /* Private function prototypes -----------------------------------------------*/
@@ -186,10 +192,30 @@ int main(void)
     if ((Radar_GetScanState() == RADAR_SCAN_IDLE ||
          Radar_GetScanState() == RADAR_SCAN_DONE) &&
         uart2_line_complete) {
-      if (move_seq_state == SEQ_IDLE || move_seq_state == SEQ_DONE) {
+      if (strncmp((char *)uart2_rx_buf, "TIME:", 5) == 0) {
+        if (pending_lora_type > 0) {
+          char lora_msg[64];
+          uint32_t elapsed_ms = (has_cam_started && (pending_lora_time_ms >= cam_start_time_ms)) ? (pending_lora_time_ms - cam_start_time_ms) : 0;
+          uint32_t run_time = elapsed_ms / 1000;
+          uint32_t mins = run_time / 60;
+          uint32_t secs = run_time % 60;
+          
+          char* prefix = (pending_lora_type == 1) ? "LAP" : "STOP";
+          // 剔除 TIME: 的前缀以及换行符直接使用后面的北京时间进行拼接
+          sprintf(lora_msg, "%s %lu:%02lu %s\r\n", prefix, (unsigned long)mins, (unsigned long)secs, (char *)uart2_rx_buf + 5);
+          
+          extern UART_HandleTypeDef huart4;
+          HAL_UART_Transmit(&huart4, (uint8_t*)lora_msg, strlen(lora_msg), 100);
+          pending_lora_type = 0;
+        }
+      } else if (move_seq_state == SEQ_IDLE || move_seq_state == SEQ_DONE) {
         int vx_int, vy_int, w_int;
         if (sscanf((char *)uart2_rx_buf, "Vx:%d Vy:%d W:%d", &vx_int, &vy_int,
                    &w_int) == 3) {
+          if (!has_cam_started) {
+            cam_start_time_ms = HAL_GetTick();
+            has_cam_started = 1;
+          }
           HAL_GPIO_TogglePin(LED0_GPIO_Port, LED0_Pin);
 
           if (vx_int == 0 && vy_int == 0 && (w_int == 7000 || w_int == -7000)) {
@@ -220,6 +246,16 @@ int main(void)
                 move_seq_state = SEQ_SPECIAL6_SCANNING;
               }
             }
+          } else if (vx_int == 0 && vy_int == 0 && w_int == 9999) {
+            // --- 红框紧急停车特殊脉冲 ---
+            pending_lora_type = 2; // 2 代表 STOP 消息
+            pending_lora_time_ms = HAL_GetTick();
+            
+            uint8_t req[1] = {0x77};
+            HAL_UART_Transmit(&huart2, req, 1, 10);
+            
+            // 抹除 9999 参数避免失控，底层自然执行停车
+            w_int = 0;
           } else if (vy_int != 0) {
             was_blind_turning = 0;
           }
@@ -287,6 +323,15 @@ int main(void)
       } else if (move_seq_state == SEQ_SPECIAL1_ARC4) {
         move_seq_state = SEQ_IDLE;
         stop_cmd_count = 0;
+        
+        // --- 第一动作完成后请求北京时间，稍后一起通过 LoRa 发送 ---
+        extern uint8_t pending_lora_type;
+        extern uint32_t pending_lora_time_ms;
+        pending_lora_type = 1; // 1 代表 LAP 截断消息
+        pending_lora_time_ms = HAL_GetTick();
+        
+        uint8_t req[1] = {0x77};
+        HAL_UART_Transmit(&huart2, req, 1, 10);
       } else if (move_seq_state == SEQ_SPECIAL_FORWARD) {
         Dcar_SendRot(0.0f, 0.0f, -90.0f, 20.0f);
         move_seq_state = SEQ_SPECIAL_TURN;
