@@ -122,6 +122,8 @@ uint8_t has_cam_started = 0;
 
 uint8_t pending_lora_type = 0; // 1: LAP, 2: STOP
 uint32_t pending_lora_time_ms = 0;
+
+uint8_t speed_limit_active = 0; // 第四个路口后激活限速保护
 /* USER CODE END PV */
 
 /* Private function prototypes -----------------------------------------------*/
@@ -268,6 +270,13 @@ int main(void)
               float vx_in = vx_int / 100.0f;
               float vy_in = vy_int / 100.0f;
               float w_in = w_int / 100.0f;
+              
+              // --- 限速控制逻辑 ---
+              // 第四个路口后，如果视觉给的速度分量 vy > 50 (0.5f)，强制截断为 50
+              if (speed_limit_active && vy_in > 0.5f) {
+                vy_in = 0.5f;
+              }
+
               Dcar_SendVel((vx_in / 100.0f) * 40.0f, (vy_in / 100.0f) * 40.0f,
                            (w_in / 100.0f) * 40.0f);
             } else {
@@ -365,6 +374,7 @@ int main(void)
       } else if (move_seq_state == SEQ_SPECIAL3_TURN_LEFT2) {
         move_seq_state = SEQ_IDLE;
         stop_cmd_count = 0;
+        speed_limit_active = 1; // 完成第四个弯的所有固定动作，开启限速保护
       } else if (move_seq_state == SEQ_SPECIAL6_ROUTE_A_STEP1) {
         Dcar_SendPos(0.0f, 0.7f, 0.0f, 20.0f);
         move_seq_state = SEQ_SPECIAL6_ROUTE_A_STEP2;
