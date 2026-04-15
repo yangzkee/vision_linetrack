@@ -26,6 +26,7 @@
 /* USER CODE BEGIN Includes */
 #include "dcar_ctrl.h"
 #include "radar_obstacle.h"
+#include <stdlib.h>
 #include <stdio.h>
 #include <string.h>
 /* USER CODE END Includes */
@@ -116,6 +117,7 @@ MoveSequenceState_t move_seq_state = SEQ_IDLE;
 uint8_t stop_cmd_count = 0;
 uint16_t corner_count = 0;
 uint8_t was_blind_turning = 0;
+uint8_t blind_turn_release_count = 0;
 
 uint32_t cam_start_time_ms = 0;
 uint8_t has_cam_started = 0;
@@ -124,6 +126,14 @@ uint8_t pending_lora_type = 0; // 1: LAP, 2: STOP
 uint32_t pending_lora_time_ms = 0;
 
 uint8_t speed_limit_active = 0; // 第四个路口后激活限速保护
+
+#define VISION_CMD_SCALE 100.0f
+#define CHASSIS_MAX_LINEAR_SPEED 40.0f
+#define CHASSIS_MAX_ANGULAR_SPEED 40.0f
+#define POST_CORNER_VY_LIMIT 50.0f
+#define BLIND_TURN_RELEASE_VY_MIN_RAW 1500
+#define BLIND_TURN_RELEASE_W_MAX_RAW 2500
+#define BLIND_TURN_RELEASE_FRAMES 6
 /* USER CODE END PV */
 
 /* Private function prototypes -----------------------------------------------*/
@@ -204,7 +214,9 @@ int main(void)
           
           char* prefix = (pending_lora_type == 1) ? "LAP" : "STOP";
           // 剔除 TIME: 的前缀以及换行符直接使用后面的北京时间进行拼接
-          sprintf(lora_msg, "%s %lu:%02lu %s\r\n", prefix, (unsigned long)mins, (unsigned long)secs, (char *)uart2_rx_buf + 5);
+          snprintf(lora_msg, sizeof(lora_msg), "%s %lu:%02lu %.19s\r\n", prefix,
+                   (unsigned long)mins, (unsigned long)secs,
+                   (char *)uart2_rx_buf + 5);
           
           extern UART_HandleTypeDef huart4;
           HAL_UART_Transmit(&huart4, (uint8_t*)lora_msg, strlen(lora_msg), 100);
@@ -224,6 +236,7 @@ int main(void)
             if (!was_blind_turning) {
               corner_count++;
               was_blind_turning = 1;
+              blind_turn_release_count = 0;
 
               if (corner_count == 1) {
                 Dcar_SendRot(0.0f, 0.0f, -90.0f, 20.0f);
@@ -258,8 +271,24 @@ int main(void)
             
             // 抹除 9999 参数避免失控，底层自然执行停车
             w_int = 0;
-          } else if (vy_int != 0) {
-            was_blind_turning = 0;
+            blind_turn_release_count = 0;
+          } else if (was_blind_turning) {
+            uint8_t stable_forward_cmd =
+                (vy_int >= BLIND_TURN_RELEASE_VY_MIN_RAW) &&
+                (abs(w_int) <= BLIND_TURN_RELEASE_W_MAX_RAW);
+
+            if (stable_forward_cmd) {
+              if (blind_turn_release_count < BLIND_TURN_RELEASE_FRAMES) {
+                blind_turn_release_count++;
+              }
+
+              if (blind_turn_release_count >= BLIND_TURN_RELEASE_FRAMES) {
+                was_blind_turning = 0;
+                blind_turn_release_count = 0;
+              }
+            } else {
+              blind_turn_release_count = 0;
+            }
           }
 
           if (move_seq_state == SEQ_IDLE || move_seq_state == SEQ_DONE) {
@@ -267,18 +296,20 @@ int main(void)
               move_seq_state = SEQ_IDLE;
               stop_cmd_count = 0;
 
-              float vx_in = vx_int / 100.0f;
-              float vy_in = vy_int / 100.0f;
-              float w_in = w_int / 100.0f;
+              float vx_in = vx_int / VISION_CMD_SCALE;
+              float vy_in = vy_int / VISION_CMD_SCALE;
+              float w_in = w_int / VISION_CMD_SCALE;
               
               // --- 限速控制逻辑 ---
-              // 第四个路口后，如果视觉给的速度分量 vy > 50 (0.5f)，强制截断为 50
-              if (speed_limit_active && vy_in > 0.5f) {
-                vy_in = 0.5f;
+              // Maix 发送的是百分比速度 * 100，例如 40.0 会发成 4000。
+              // 因此这里恢复后的 vy_in 单位是 100/40/20 这一档，不是 0.5。
+              if (speed_limit_active && vy_in > POST_CORNER_VY_LIMIT) {
+                vy_in = POST_CORNER_VY_LIMIT;
               }
 
-              Dcar_SendVel((vx_in / 100.0f) * 40.0f, (vy_in / 100.0f) * 40.0f,
-                           (w_in / 100.0f) * 40.0f);
+              Dcar_SendVel((vx_in / 100.0f) * CHASSIS_MAX_LINEAR_SPEED,
+                           (vy_in / 100.0f) * CHASSIS_MAX_LINEAR_SPEED,
+                           (w_in / 100.0f) * CHASSIS_MAX_ANGULAR_SPEED);
             } else {
               Dcar_SendVel(0, 0, 0);
             }
