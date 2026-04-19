@@ -20,6 +20,7 @@ KP_ROT = 0.70
 last_send_time = 0
 SEND_INTERVAL = 50  
 TURN_W = 70      # 基础转弯角速度
+PIVOT_RECOVERY_CONFIRM_FRAMES = 4  # 疑似找到主线后，连续确认 4 帧再退出旋转
 
 # --- 色块检测参数 ---
 # 获取黑色线的阈值 (参考 findblob.py)
@@ -32,6 +33,7 @@ state = "TRACKING" # TRACKING, PRE_CORNER, PIVOTING
 corner_push_count = 0  # 记录最后发送 Vy=20 的次数
 recovery_count = 0    # 记录从 PRE_CORNER 回到 TRACKING 的连续帧数（用于消抖）
 pivot_wait_time = 0   #记录旋转后的等待时间
+pivot_recovery_count = 0  # 记录 PIVOTING 中疑似找到主线后的连续确认帧数
 turn_direction = 1    # 1为右转, -1为左转
 global_corner_count = 0 # 与STM32同步的过弯计数器
 red_stop_triggered = False # 用于控制红牌停车时，只发送一次 LORA 时间脉冲
@@ -215,13 +217,20 @@ while 1:
                 else:
                     state = "PIVOTING"
                     pivot_wait_time = 0 
+                    pivot_recovery_count = 0
                     global_corner_count += 1
 
         elif state == "PIVOTING":
             if best_vertical:
-                state = "TRACKING"
-                send_cmd(0, 0, 0, "Recovered")
+                pivot_recovery_count += 1
+                if pivot_recovery_count >= PIVOT_RECOVERY_CONFIRM_FRAMES:
+                    state = "TRACKING"
+                    pivot_recovery_count = 0
+                    send_cmd(0, 0, 0, "Recovered")
+                else:
+                    send_cmd(0, 0, 0, "Recover_Check")
             else:
+                pivot_recovery_count = 0
                 # 间歇性旋转逻辑：旋一次，停 0.5 秒给视觉识别
                 if current_time - pivot_wait_time >= 500: # 500ms 等待期满
                     # 根据检测到的方向进行旋转
