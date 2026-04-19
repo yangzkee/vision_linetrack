@@ -25,6 +25,7 @@
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
 #include "dcar_ctrl.h"
+#include "lora_telemetry.h"
 #include "radar_obstacle.h"
 #include <stdint.h>
 #include <stdio.h>
@@ -56,12 +57,6 @@ uint8_t uart2_rx_buf[UART2_BUF_SIZE];
 uint8_t uart2_rx_idx = 0;
 uint8_t uart2_rx_byte = 0;
 volatile uint8_t uart2_line_complete = 0;
-
-/* --- 计时器相关变量 --- */
-uint32_t start_move_tick = 0;     /* 第一次收到Maix消息的时间戳 */
-uint8_t is_timer_running = 0;    /* 计时器是否已启动的标志位 */
-uint32_t total_move_duration = 0; /* 实时累计的运动总时间 (ms) */
-uint32_t last_lora_test_tick = 0;  /* 用于LoRa测试的心跳计时器 */
 
 
 /* UART1 Receive Buffer (from Chassis) */
@@ -121,7 +116,6 @@ MoveSequenceState_t move_seq_state = SEQ_IDLE;
 uint8_t stop_cmd_count = 0;
 uint16_t corner_count = 0;
 uint8_t was_blind_turning = 0;
-char maze_start_time[32] = {0}; // 用于存储进入迷宫的北京时间
 
 /* USER CODE END PV */
 
@@ -173,6 +167,7 @@ int main(void)
   MX_I2C1_Init();
 
   /* USER CODE BEGIN 2 */
+  LoraTelemetry_Init(&huart4);
   HAL_UART_Receive_IT(&huart1, (uint8_t *)&uart1_rx_byte, 1);
   HAL_UART_Receive_IT(&huart2, (uint8_t *)&uart2_rx_byte, 1);
   HAL_UART_Receive_IT(&huart3, (uint8_t *)&uart3_rx_byte, 1);
@@ -190,15 +185,14 @@ int main(void)
 
     /* 始终解析并执行来自摄像头的指令 (屏蔽单片机状态机) */
     if (uart2_line_complete) {
-      /* [计时逻辑] 第一次收到 Maix 的有效数据行时，启动计时器 */
-      if (!is_timer_running) {
-        start_move_tick = HAL_GetTick();
-        is_timer_running = 1;
-      }
-
       int vx_int, vy_int, w_int;
       if (sscanf((char *)uart2_rx_buf, "Vx:%d Vy:%d W:%d", &vx_int, &vy_int,
                  &w_int) == 3) {
+        if (!LoraTelemetry_HasDepartureStarted() &&
+            (vx_int != 0 || vy_int != 0 || w_int != 0)) {
+          LoraTelemetry_SetDepartureStartTick(HAL_GetTick());
+        }
+
         // 解析为实际速度并发送给底盘
         float vx_in = (float)vx_int / 100.0f;
         float vy_in = (float)vy_int / 100.0f;
@@ -212,30 +206,15 @@ int main(void)
 
       }
       if (maze_enter_flag) {
-        /* 收到即将进入迷宫的脉冲信号，主动请求北京时间 */
+        /* 进入迷宫触发已保留，后续根据发送时机决定是否在此请求北京时间 */
         maze_enter_flag = 0;
-        uint8_t req_pulse[10];
-        memset(req_pulse, 0x77, 10); // 发送10个0x77作为对时请求
-        HAL_UART_Transmit(&huart2, req_pulse, 10, 100);
       }
-      if (uart2_line_complete) {
-        if (strncmp((char *)uart2_rx_buf, "TIME:", 5) == 0) {
-          /* 收到时间回传，存入变量 */
-          strncpy(maze_start_time, (char *)uart2_rx_buf + 5,
-                  sizeof(maze_start_time) - 1);
 
-          /* 通过 LoRa 模块 (huart4) 转发北京时间 */
-          HAL_UART_Transmit(&huart4, (uint8_t *)maze_start_time,
-                            strlen(maze_start_time), 100);
-          HAL_UART_Transmit(&huart4, (uint8_t *)"\r\n", 2, 10);
-        }
-        uart2_line_complete = 0;
+      if (strncmp((char *)uart2_rx_buf, "TIME:", 5) == 0) {
+        LoraTelemetry_UpdateBeijingTimeFromLine((char *)uart2_rx_buf);
       }
-    }
 
-    /* 实时更新运动总时长 */
-    if (is_timer_running) {
-      total_move_duration = HAL_GetTick() - start_move_tick;
+      uart2_line_complete = 0;
     }
 
     /* 识别雷达检测请求并启动扫描 */

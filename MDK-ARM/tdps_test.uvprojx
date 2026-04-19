@@ -588,6 +588,11 @@
               <FilePath>../Core/Src/dcar_ctrl.c</FilePath>
             </File>
             <File>
+              <FileName>lora_telemetry.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>../Core/Src/lora_telemetry.c</FilePath>
+            </File>
+            <File>
               <FileName>radar_obstacle.c</FileName>
               <FileType>1</FileType>
               <FilePath>../Core/Src/radar_obstacle.c</FilePath>

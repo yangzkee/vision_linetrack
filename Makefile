@@ -44,6 +44,7 @@ Core/Src/stm32g0xx_it.c \
 Core/Src/stm32g0xx_hal_msp.c \
 Core/Src/stm32g0xx_hal_timebase_tim.c \
 Core/Src/dcar_ctrl.c \
+Core/Src/lora_telemetry.c \
 Core/Src/radar_obstacle.c \
 Drivers/STM32G0xx_HAL_Driver/Src/stm32g0xx_hal_tim.c \
 Drivers/STM32G0xx_HAL_Driver/Src/stm32g0xx_hal_tim_ex.c \
