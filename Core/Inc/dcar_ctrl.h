@@ -32,7 +32,7 @@ void Dcar_SendVel(float V_x, float V_y, float V_z);
 /**
  * @brief 圆弧轨迹指令 (Arc Displacement)
  * @param radius 半径 (m)
- * @param angle 角度 (度)，正=左转，负=右转
+ * @param angle 角度 (度)，正=右转，负=左转
  * @param speed 速度 (m/s)，负=后退
  */
 void Dcar_SendArc(float radius, float angle, float speed);

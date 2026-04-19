@@ -118,6 +118,7 @@ uint8_t stop_cmd_count = 0;
 uint16_t corner_count = 0;
 uint8_t was_blind_turning = 0;
 uint8_t blind_turn_release_count = 0;
+uint8_t map_type = 0; // 0: Unknown, 1: Map 1 (Neg Spin), 2: Map 2 (Pos Spin)
 
 uint32_t cam_start_time_ms = 0;
 uint8_t has_cam_started = 0;
@@ -239,19 +240,27 @@ int main(void)
               blind_turn_release_count = 0;
 
               if (corner_count == 1) {
-                Dcar_SendRot(0.0f, 0.0f, -90.0f, 20.0f);
+                if (w_int < 0) {
+                  map_type = 1; // 视觉负数 -> 地图一
+                  Dcar_SendRot(0.0f, 0.0f, -90.0f, 20.0f); // 地图一左转 90 (负数)
+                } else if (w_int > 0) {
+                  map_type = 2; // 视觉正数 -> 地图二
+                  Dcar_SendRot(0.0f, 0.0f, 90.0f, 20.0f);  // 地图二右转 90 (正数)
+                }
                 move_seq_state = SEQ_SPECIAL1_TURN;
                 motion_done = 0;
               }
 
               if (corner_count == 3) {
-                Dcar_SendPos(0.23f, 0.0f, 0.0f, 20.0f);
+                float dx = (map_type == 2) ? -0.23f : 0.23f; // 地图二向左(-)，地图一向右(+)
+                Dcar_SendPos(dx, 0.0f, 0.0f, 20.0f);
                 move_seq_state = SEQ_SPECIAL2_STRAFE_RIGHT;
                 motion_done = 0;
               }
 
               if (corner_count == 4) {
-                Dcar_SendRot(0.0f, 0.0f, 90.0f, 20.0f);
+                float angle = (map_type == 2) ? -90.0f : 90.0f; // 地图二左转(-)，地图一右转(+)
+                Dcar_SendRot(0.0f, 0.0f, angle, 20.0f);
                 move_seq_state = SEQ_SPECIAL3_TURN_RIGHT;
                 motion_done = 0;
               }
@@ -349,16 +358,21 @@ int main(void)
         motion_done) {
       motion_done = 0;
       if (move_seq_state == SEQ_SPECIAL1_TURN) {
-        Dcar_SendArc(0.11f, 180.0f, 5.0f);
+        // 地图一第一个圆弧是右转(+180)，地图二是左转(-180)
+        float angle = (map_type == 2) ? -180.0f : 180.0f;
+        Dcar_SendArc(0.11f, angle, 5.0f);
         move_seq_state = SEQ_SPECIAL1_ARC1;
       } else if (move_seq_state == SEQ_SPECIAL1_ARC1) {
-        Dcar_SendArc(0.11f, -180.0f, 5.0f);
+        float angle = (map_type == 2) ? 180.0f : -180.0f;
+        Dcar_SendArc(0.11f, angle, 5.0f);
         move_seq_state = SEQ_SPECIAL1_ARC2;
       } else if (move_seq_state == SEQ_SPECIAL1_ARC2) {
-        Dcar_SendArc(0.11f, 180.0f, 5.0f);
+        float angle = (map_type == 2) ? -180.0f : 180.0f;
+        Dcar_SendArc(0.11f, angle, 5.0f);
         move_seq_state = SEQ_SPECIAL1_ARC3;
       } else if (move_seq_state == SEQ_SPECIAL1_ARC3) {
-        Dcar_SendArc(0.11f, -180.0f, 5.0f);
+        float angle = (map_type == 2) ? 180.0f : -180.0f;
+        Dcar_SendArc(0.11f, angle, 5.0f);
         move_seq_state = SEQ_SPECIAL1_ARC4;
       } else if (move_seq_state == SEQ_SPECIAL1_ARC4) {
         move_seq_state = SEQ_IDLE;
@@ -385,7 +399,8 @@ int main(void)
         Dcar_SendPos(0.0f, 1.45f, 0.0f, 20.0f);
         move_seq_state = SEQ_SPECIAL2_FORWARD;
       } else if (move_seq_state == SEQ_SPECIAL2_FORWARD) {
-        Dcar_SendPos(-0.3f, 0.0f, 0.0f, 20.0f);
+        float dx = (map_type == 2) ? 0.3f : -0.3f; // 地图二向右(+)，地图一向左(-)
+        Dcar_SendPos(dx, 0.0f, 0.0f, 20.0f);
         move_seq_state = SEQ_SPECIAL2_STRAFE_LEFT;
       } else if (move_seq_state == SEQ_SPECIAL2_STRAFE_LEFT) {
         move_seq_state = SEQ_IDLE;
@@ -394,13 +409,16 @@ int main(void)
         Dcar_SendPos(0.0f, 0.2f, 0.0f, 20.0f);
         move_seq_state = SEQ_SPECIAL3_FORWARD;
       } else if (move_seq_state == SEQ_SPECIAL3_FORWARD) {
-        Dcar_SendRot(0.0f, 0.0f, -90.0f, 20.0f);
+        float angle = (map_type == 2) ? 90.0f : -90.0f; // 地图二右转(+)，地图一左转(-)
+        Dcar_SendRot(0.0f, 0.0f, angle, 20.0f);
         move_seq_state = SEQ_SPECIAL3_TURN_LEFT1;
       } else if (move_seq_state == SEQ_SPECIAL3_TURN_LEFT1) {
-        Dcar_SendArc(0.2f, 170.0f, 8.0f);
+        float angle = (map_type == 2) ? -170.0f : 170.0f; // 地图二左转圆弧(-)，地图一右转(+)
+        Dcar_SendArc(0.2f, angle, 8.0f);
         move_seq_state = SEQ_SPECIAL3_ARC;
       } else if (move_seq_state == SEQ_SPECIAL3_ARC) {
-        Dcar_SendRot(0.0f, 0.0f, -90.0f, 20.0f);
+        float angle = (map_type == 2) ? 90.0f : -90.0f; // 地图二右转(+)，地图一左转(-)
+        Dcar_SendRot(0.0f, 0.0f, angle, 20.0f);
         move_seq_state = SEQ_SPECIAL3_TURN_LEFT2;
       } else if (move_seq_state == SEQ_SPECIAL3_TURN_LEFT2) {
         move_seq_state = SEQ_IDLE;
@@ -425,7 +443,8 @@ int main(void)
         Dcar_SendPos(0.0f, 0.75f, 0.0f, 20.0f);
         move_seq_state = SEQ_SPECIAL6_COMMON_FORWARD;
       } else if (move_seq_state == SEQ_SPECIAL6_COMMON_FORWARD) {
-        Dcar_SendArc(0.1f, -170.0f, 10.0f);
+        float angle = (map_type == 2) ? 170.0f : -170.0f; // 地图二右转圆弧(+)，地图一左转圆弧(-)
+        Dcar_SendArc(0.1f, angle, 10.0f);
         move_seq_state = SEQ_SPECIAL6_COMMON_ARC;
       } else if (move_seq_state == SEQ_SPECIAL6_COMMON_ARC) {
         move_seq_state = SEQ_IDLE;
