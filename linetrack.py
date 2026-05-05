@@ -10,12 +10,13 @@ VY_STRAIGHT = 100.0  # 向前速度恒定为 20
 VY_CURVE = 40.0     # 弯道速度设为 40
 ANGLE_THRESHOLD = 30 # 角度阈值，小于该值认为是对准直线
 KP_POS = 0.4
-KP_ROT = 0.4
+KP_ROT = 0.3
 last_send_time = 0
 SEND_INTERVAL = 50  
 TURN_W = 45      # 基础转弯角速度
 ROUND_DETECT_MEMORY = 10
 ROUND_LOCK_MS = 1500  # 圆弧迷宫锁定 1.5 秒
+LOOSE_EXIT_STRAIGHT_FRAMES = 8  # 宽松模式下连续对正多少帧后退出
 
 # --- 色块检测参数 (适当放宽黑色阈值以增强识别稳定性) ---
 BLACK_THRESHOLDS = [[0, 35, -15, 15, -15, 15]]
@@ -53,6 +54,7 @@ lost_line_count = 0   # 彻底丢失所有先线的帧计数器
 maze_curve_memory = 0 # 记录进入迷宫后，小车是否经历过长达0.5秒以上的大弧线(圆环)
 maze_index = 0        # 迷宫进入计数器
 straight_frames = 0   # 连续对正直线的帧数，用于提速判断
+loose_exit_straight_frames = 0 # 宽松模式下连续对正直线的帧数，用于提前退出宽松模式
 radar_already_done = False # 新增：记录当前迷宫是否已执行过雷达探测
 round_lock_start_time = -1 # 记录圆弧迷宫锁定开始时间(ms)
 is_between_corner_and_maze = False # 标记：是否处于“第一个拐角之后、进入第一个迷宫之前”
@@ -232,6 +234,18 @@ while 1:
             if best_vertical:
                 pos_err = best_vertical.x2() - 160
                 theta_err = best_vertical.theta() - 180 if best_vertical.theta() > 90 else best_vertical.theta()
+
+                if is_between_corner_and_maze:
+                    if abs(theta_err) < 10 and abs(pos_err) < 20:
+                        loose_exit_straight_frames += 1
+                    else:
+                        loose_exit_straight_frames = 0
+
+                    if loose_exit_straight_frames >= LOOSE_EXIT_STRAIGHT_FRAMES:
+                        is_between_corner_and_maze = False
+                        loose_exit_straight_frames = 0
+                        straight_frames = 0
+                        print(">>> Exit loose mode: stable centered straight line detected")
                 
                 # 默认巡线速度 (根据用户要求：迷宫外直道提速 5 帧确认机制)
                 vy = 20.0
@@ -284,6 +298,8 @@ while 1:
                         send_cmd(0, 0, 0, "Wait_Start")
                         print(">>> Potential Corner! Stopping for 1s to confirm...")
             else:
+                if is_between_corner_and_maze:
+                    loose_exit_straight_frames = 0
                 # 竖线直接丢失的情况
                 if (has_left or has_right) and post_turn_blind == 0:
                     state = "WAIT_FOR_CONFIRM"
@@ -340,6 +356,7 @@ while 1:
                             maze_index += 1
                             is_first_zone = False              # 安全兜底
                             is_between_corner_and_maze = False # 已经切入迷宫，结束放宽阈值模式
+                            loose_exit_straight_frames = 0
                             # 通知单片机：即将进入迷宫 (采用10字节脉冲，提高稳定性)
                             serial0.write(bytes([0x66] * 10))
                         flag_t = 1
@@ -522,6 +539,7 @@ while 1:
                     if maze_index == 0:
                         is_first_zone = False # 结束第一个直道区域
                         is_between_corner_and_maze = True # 开启第一个拐角后的曲线放宽模式
+                        loose_exit_straight_frames = 0
                 send_cmd(0, 0, 0, "Recovered")
             else:
                 # 间歇性旋转逻辑：旋一次，停 2.5 秒给视觉识别

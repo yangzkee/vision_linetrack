@@ -16,7 +16,16 @@
 | --- | --- | --- |
 | 程序启动 | `is_first_zone = True`，`is_between_corner_and_maze = False` | 使用第一段直线紧模式。 |
 | 第一个普通拐角转过去并恢复识别到线 | `is_first_zone = False`，`is_between_corner_and_maze = True` | 打开拐角后到迷宫前的宽松模式。 |
+| 宽松模式下连续 8 帧识别到线居中且角度接近垂直 | `is_between_corner_and_maze = False` | 提前退出宽松模式，回到默认平衡模式。 |
 | 从赛道外进入迷宫 | `is_first_zone = False`，`is_between_corner_and_maze = False` | 关闭宽松模式，切换到默认平衡模式。 |
+
+提前退出宽松模式的判定条件：
+
+| 条件 | 当前数值 |
+| --- | --- |
+| 线位置接近屏幕中央 | `abs(pos_err) < 20` |
+| 线角度接近垂直 | `abs(theta_err) < 10` |
+| 连续稳定帧数 | `8` 帧 |
 
 ## 色块检测参数
 
@@ -34,8 +43,9 @@
 
 | 逻辑 | 位置 |
 | --- | --- |
-| 黑色色块阈值 | `linetrack.py:20-25` |
-| `find_lines` 模式选择 | `linetrack.py:118-129` |
-| 角度和 y 位置分类 | `linetrack.py:138-148` |
-| 第一个拐角后开启宽松模式 | `linetrack.py:515-520` |
-| 进入迷宫时关闭宽松模式 | `linetrack.py:330-338` |
+| 黑色色块阈值 | `linetrack.py:21-26` |
+| `find_lines` 模式选择 | `linetrack.py:120-131` |
+| 角度和 y 位置分类 | `linetrack.py:140-150` |
+| 宽松模式提前退出判断 | `linetrack.py:238-248` |
+| 第一个拐角后开启宽松模式 | `linetrack.py:537-542` |
+| 进入迷宫时关闭宽松模式 | `linetrack.py:355-359` |
