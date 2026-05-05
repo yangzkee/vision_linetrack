@@ -1,0 +1,41 @@
+# 线识别模式说明
+
+这份说明整理了 `linetrack.py` 在当前提交 `cd4c4ae` 下使用的线识别松紧模式。
+
+## `find_lines` 模式
+
+| 模式 | 松紧程度 | 触发条件 | 执行位置 | `find_lines` 参数 | 竖线判定 | 横线判定 | 最低 y 要求 | 速度 | 用途 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 第一段直线紧模式 | 最紧 | `is_first_zone == True` | 最开始的第一段直道，且第一个普通拐角还没完成之前 | `threshold=1500` | `abs(theta) < 30` 或 `abs(theta - 180) < 30` | `abs(theta - 90) < 30` | `max(y1, y2) > 100` | 默认直道提速逻辑 | 强力过滤杂讯，只跟随很明显、很粗、很长的线段。 |
+| 拐角后到迷宫前宽松模式 | 最松 | `is_first_zone == False` 且 `is_between_corner_and_maze == True` | 第一个普通拐角完成后，到进入第一个迷宫之前 | `threshold=450, theta_margin=50, rho_margin=40, x_stride=1` | `abs(theta) < 65` 或 `abs(theta - 180) < 65` | `abs(theta - 90) < 45` | `max(y1, y2) > 40` | `15` | 尽量抓住弯道、小圆弧和弱直线碎片，减少第一个拐角后的漏检。 |
+| 默认平衡模式 | 中等 | `is_first_zone == False` 且 `is_between_corner_and_maze == False` | 迷宫内部以及后续赛道路段 | `threshold=800` | `abs(theta) < 30` 或 `abs(theta - 180) < 30` | `abs(theta - 90) < 30` | `max(y1, y2) > 100` | 默认直道提速逻辑 | 保持中等灵敏度，兼顾识别稳定性和抗干扰能力。 |
+
+## 状态切换点
+
+| 事件 | 状态变化 | 对识别模式的影响 |
+| --- | --- | --- |
+| 程序启动 | `is_first_zone = True`，`is_between_corner_and_maze = False` | 使用第一段直线紧模式。 |
+| 第一个普通拐角转过去并恢复识别到线 | `is_first_zone = False`，`is_between_corner_and_maze = True` | 打开拐角后到迷宫前的宽松模式。 |
+| 从赛道外进入迷宫 | `is_first_zone = False`，`is_between_corner_and_maze = False` | 关闭宽松模式，切换到默认平衡模式。 |
+
+## 色块检测参数
+
+这些参数不属于 `find_lines`，而是用于左右、上方、前方黑色色块检测，辅助判断拐角和路口。
+
+| 参数 | 数值 | 用途 |
+| --- | --- | --- |
+| `BLACK_THRESHOLDS` | `[[0, 35, -15, 15, -15, 15]]` | 黑色线条/色块阈值。 |
+| `AREA_THRESHOLD` | `600` | 左右和上方 ROI 中，色块最小面积阈值。 |
+| `PIXELS_THRESHOLD` | `600` | 左右和上方 ROI 中，色块最小像素阈值。 |
+| `WIDTH_THRESHOLD` | `100` | 判断 `has_left`、`has_right`、以及接近路口时的宽度阈值。 |
+| 前方检测面积阈值 | `500` | 前方 ROI 中前向黑线检测的最小面积阈值。 |
+
+## 对应代码位置
+
+| 逻辑 | 位置 |
+| --- | --- |
+| 黑色色块阈值 | `linetrack.py:20-25` |
+| `find_lines` 模式选择 | `linetrack.py:118-129` |
+| 角度和 y 位置分类 | `linetrack.py:138-148` |
+| 第一个拐角后开启宽松模式 | `linetrack.py:515-520` |
+| 进入迷宫时关闭宽松模式 | `linetrack.py:330-338` |

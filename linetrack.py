@@ -7,7 +7,7 @@ serial0 = uart.UART("/dev/ttyS0", 115200)
 
 # --- 麦轮控制参数 ---
 VY_STRAIGHT = 100.0  # 向前速度恒定为 20
-VY_CURVE = 20.0     # 弯道速度也设为 20
+VY_CURVE = 40.0     # 弯道速度设为 40
 ANGLE_THRESHOLD = 30 # 角度阈值，小于该值认为是对准直线
 KP_POS = 0.4
 KP_ROT = 0.4
@@ -122,8 +122,8 @@ while 1:
         # 完全匹配 111 工程：极度收紧，过滤一切杂讯，只找最粗最长的直线
         lines = img.find_lines(threshold=1500)
     elif is_between_corner_and_maze:
-        # 放宽门槛：捕获曲线和弧线中的直线分量，消除 30~60 度死区
-        lines = img.find_lines(threshold=600, theta_margin=40, rho_margin=30, x_stride=1)
+        # 再放宽一档：优先抓住小圆弧和弱直线碎片，减少第一个拐角后的漏检
+        lines = img.find_lines(threshold=450, theta_margin=50, rho_margin=40, x_stride=1)
     else:
         # 其他时候（迷宫内及后续路段）：使用当前项目的默认平衡基准
         lines = img.find_lines(threshold=800)
@@ -137,10 +137,10 @@ while 1:
         
         # 【根据巡线阶段动态调整线段判定阈值】
         if is_between_corner_and_maze:
-            # 放宽容忍度，消除圆弧的 30°~60° 死区
-            is_vert = abs(theta) < 50 or abs(theta - 180) < 50
-            is_horiz = abs(theta - 90) < 40
-            min_y_req = 60
+            # 再放宽一档：让更斜的小圆弧片段也能参与主线判断
+            is_vert = abs(theta) < 65 or abs(theta - 180) < 65
+            is_horiz = abs(theta - 90) < 45
+            min_y_req = 40
         else:
             # 在初始直道 (is_first_zone) 或迷宫模式下，保持严苛标准
             is_vert = abs(theta) < 30 or abs(theta - 180) < 30
@@ -242,6 +242,10 @@ while 1:
                 
                 if straight_frames >= 5: # 只有连续 5 帧对得很准，才允许飙到 80
                     vy = 80.0
+                if is_between_corner_and_maze:
+                    # 第一个拐角到第一个迷宫前使用更慢速度，配合宽松识别稳定通过小圆弧
+                    vy = 15.0
+                    straight_frames = 0
                 vx = pos_err * KP_POS
                 w = (best_vertical.theta() - 180 if best_vertical.theta() > 90 else best_vertical.theta()) * KP_ROT
                 
