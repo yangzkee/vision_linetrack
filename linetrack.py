@@ -15,7 +15,7 @@ last_send_time = 0
 SEND_INTERVAL = 50  
 TURN_W = 45      # 基础转弯角速度
 ROUND_DETECT_MEMORY = 6
-ROUND_LOCK_MS = 5000  # 圆弧迷宫锁定 1.5 秒
+ROUND_LOCK_MS = 5000  # 圆弧迷宫锁定 5 秒
 LOOSE_EXIT_STRAIGHT_FRAMES = 8  # 宽松模式下连续对正多少帧后退出
 
 # --- 色块检测参数 (适当放宽黑色阈值以增强识别稳定性) ---
@@ -58,6 +58,7 @@ straight_frames = 0   # 连续对正直线的帧数，用于提速判断
 loose_exit_straight_frames = 0 # 宽松模式下连续对正直线的帧数，用于提前退出宽松模式
 radar_already_done = False # 新增：记录当前迷宫是否已执行过雷达探测
 round_lock_start_time = -1 # 记录圆弧迷宫锁定开始时间(ms)
+radar_post_guard = False   # 雷达结束后，到驶出当前迷宫前的倒车复查保护
 is_between_corner_and_maze = False # 标记：是否处于“第一个拐角之后、进入第一个迷宫之前”
 is_first_zone = True               # 新增：标记是否处于“最开始的第一段直线路段” (对应 111 工程逻辑)
 
@@ -212,7 +213,7 @@ while 1:
     if current_time - last_send_time >= SEND_INTERVAL:
         if post_turn_blind > 0:
             post_turn_blind -= 1
-            if post_turn_blind == 0 and blind_seen_exit and flag_t == 1 and path_offset != 0:
+            if post_turn_blind == 0 and blind_seen_exit and flag_t == 1 and path_offset != 0 and not radar_post_guard:
                 state = "BACKWARD_SEARCH"
                 backward_frames = 0
                 blind_seen_exit = False
@@ -280,7 +281,7 @@ while 1:
                     
                 send_cmd(vx, vy, w)
 
-                if post_turn_blind > 0 and flag_t == 1 and path_offset != 0:
+                if post_turn_blind > 0 and flag_t == 1 and path_offset != 0 and not radar_post_guard:
                     # 保留转向盲区，但在迷宫找出口时记录盲区内出现过的疑似出口
                     if (path_offset < 0 and has_right) or (path_offset > 0 and has_left):
                         blind_seen_exit = True
@@ -319,7 +320,7 @@ while 1:
                 if is_between_corner_and_maze:
                     loose_exit_straight_frames = 0
                 # 竖线直接丢失的情况
-                if post_turn_blind > 0 and flag_t == 1 and path_offset != 0:
+                if post_turn_blind > 0 and flag_t == 1 and path_offset != 0 and not radar_post_guard:
                     # 竖线短暂丢失时，也记录盲区内出现过的疑似出口
                     if (path_offset < 0 and has_right) or (path_offset > 0 and has_left):
                         blind_seen_exit = True
@@ -338,18 +339,22 @@ while 1:
                 else:
                     if approach_latch > 0:
                         approach_latch -= 1
-                        
-                    lost_line_count += 1
-                    if lost_line_count > 10:
-                        # 彻底丢失了所有的线超过约 0.5 秒，说明完全冲出了路口但没识别到横线
-                        # 触发自动倒车寻线保护机制！
-                        state = "BACKWARD_SEARCH"
-                        backward_frames = 0
+
+                    if radar_post_guard:
                         lost_line_count = 0
+                        send_cmd(0, 20.0, 0, "Radar_Guard_Forward")
                     else:
-                        # 1s 盲区内如果短暂丢失竖线，强制盲开直走，或者是真丢失也要发送直行/停止指令
-                        # 根据要求，这里不许判定为路口，所以发直开脉冲
-                        send_cmd(0, 20.0, 0, "Blind_Forward")
+                        lost_line_count += 1
+                        if lost_line_count > 10:
+                            # 彻底丢失了所有的线超过约 0.5 秒，说明完全冲出了路口但没识别到横线
+                            # 触发自动倒车寻线保护机制！
+                            state = "BACKWARD_SEARCH"
+                            backward_frames = 0
+                            lost_line_count = 0
+                        else:
+                            # 1s 盲区内如果短暂丢失竖线，强制盲开直走，或者是真丢失也要发送直行/停止指令
+                            # 根据要求，这里不许判定为路口，所以发直开脉冲
+                            send_cmd(0, 20.0, 0, "Blind_Forward")
                     
         elif state == "WAIT_FOR_CONFIRM":
             # 统计这一秒内的每一帧情况
@@ -406,7 +411,11 @@ while 1:
                                 # === 方形迷宫逻辑：无弧线，左进右出(反向抵消) ===
                                 turn_direction = 1 if path_offset < 0 else -1
                                 path_offset += (1 if turn_direction == 1 else -1)
-                                # 注：老代码方形十字不清除 flag_t
+                                if path_offset == 0:
+                                    flag_t = 0
+                                    maze_curve_memory = 0
+                                    round_lock_start_time = -1
+                                    blind_seen_exit = False
                 elif voted_left:
                     if not voted_ahead:
                         # 确认为 拐角
@@ -465,7 +474,7 @@ while 1:
                 if not voted_left and not voted_right:
                     # 1. 连前提竖线都没有 (彻底冲脱轨了) 
                     # 2. 或者在寻找出口状态下 (flag_t == 1)，必须极其严格，如果停下来没看到横线极有可能是冲过了单边十字，强制倒退复查
-                    if not voted_ahead or flag_t == 1:
+                    if (not voted_ahead or flag_t == 1) and not radar_post_guard:
                         state = "BACKWARD_SEARCH"
                         backward_frames = 0
                     else:
@@ -513,6 +522,8 @@ while 1:
                         path_offset += 2
                     turn_direction = 1 
                     print(">>> RADAR Result: Obstacle LEFT -> Turn RIGHT (Offset Fixed)")
+                    radar_post_guard = True
+                    blind_seen_exit = False
                     state = "PRE_CORNER"
                     corner_push_count = 0
                 elif 0x99 in rx_data or b'\x99' in rx_data:
@@ -521,6 +532,8 @@ while 1:
                         path_offset -= 2
                     turn_direction = -1
                     print(">>> RADAR Result: Obstacle RIGHT -> Turn LEFT (Offset Fixed)")
+                    radar_post_guard = True
+                    blind_seen_exit = False
                     state = "PRE_CORNER"
                     corner_push_count = 0
 
@@ -568,6 +581,8 @@ while 1:
                 lost_line_count = 0  # 重置脱轨计时器
                 # 如果这个转向使我们真正走出了迷宫，任务达成
                 if flag_t == 0:
+                    radar_post_guard = False
+                    blind_seen_exit = False
                     radar_already_done = False # 出迷宫后重置雷达标记
                     if maze_index == 0:
                         is_first_zone = False # 结束第一个直道区域
