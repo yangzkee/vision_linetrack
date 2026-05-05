@@ -14,8 +14,8 @@ KP_ROT = 0.3
 last_send_time = 0
 SEND_INTERVAL = 50  
 TURN_W = 45      # 基础转弯角速度
-ROUND_DETECT_MEMORY = 10
-ROUND_LOCK_MS = 1500  # 圆弧迷宫锁定 1.5 秒
+ROUND_DETECT_MEMORY = 6
+ROUND_LOCK_MS = 5000  # 圆弧迷宫锁定 1.5 秒
 LOOSE_EXIT_STRAIGHT_FRAMES = 8  # 宽松模式下连续对正多少帧后退出
 
 # --- 色块检测参数 (适当放宽黑色阈值以增强识别稳定性) ---
@@ -168,8 +168,8 @@ while 1:
     if best_vertical:
         global_theta_err = best_vertical.theta() - 180 if best_vertical.theta() > 90 else best_vertical.theta()
         
-        # 只要偏角大于 10 度(非常敏感)，就认为当前正行驶在圆弧中，开始累积圆迷宫记忆
-        if abs(global_theta_err) > 10:
+        # 只要在迷宫内偏角大于 7 度，就认为当前正行驶在圆弧中，开始累积圆迷宫记忆
+        if abs(global_theta_err) > 7:
             if flag_t == 1:
                 maze_curve_memory += 1
 

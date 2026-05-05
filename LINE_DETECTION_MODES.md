@@ -38,6 +38,16 @@
 | `post_turn_blind` 自然结束 | 如果 `blind_seen_exit == True`，进入 `BACKWARD_SEARCH`，倒车后再切回 `WAIT_FOR_CONFIRM` 复查。 |
 | 非迷宫状态或不在找出口状态 | 不启用这个逻辑，保持原来的盲区行为。 |
 
+## 圆弧迷宫识别
+
+这个逻辑只在迷宫状态下累计，也就是必须满足 `flag_t == 1`。
+
+| 条件 | 当前数值 |
+| --- | --- |
+| 角度偏差触发 | `abs(global_theta_err) > 7` |
+| 累计圆弧记忆次数 | `ROUND_DETECT_MEMORY = 6` |
+| 圆弧出口锁定时间 | `ROUND_LOCK_MS = 1500` 毫秒 |
+
 ## 色块检测参数
 
 这些参数不属于 `find_lines`，而是用于左右、上方、前方黑色色块检测，辅助判断拐角和路口。
