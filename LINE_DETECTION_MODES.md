@@ -27,6 +27,17 @@
 | 线角度接近垂直 | `abs(theta_err) < 10` |
 | 连续稳定帧数 | `8` 帧 |
 
+## 迷宫出口盲区复查
+
+这个逻辑只在迷宫内找出口时启用，也就是 `flag_t == 1` 且 `path_offset != 0`。
+
+| 阶段 | 行为 |
+| --- | --- |
+| 转弯后仍处在 `post_turn_blind` 盲区 | 不立刻停车确认，继续保留原来的锁死保护。 |
+| 盲区内看到符合出口方向的左右线 | 只记录 `blind_seen_exit = True`，表示盲区里看到过疑似出口。 |
+| `post_turn_blind` 自然结束 | 如果 `blind_seen_exit == True`，进入 `BACKWARD_SEARCH`，倒车后再切回 `WAIT_FOR_CONFIRM` 复查。 |
+| 非迷宫状态或不在找出口状态 | 不启用这个逻辑，保持原来的盲区行为。 |
+
 ## 色块检测参数
 
 这些参数不属于 `find_lines`，而是用于左右、上方、前方黑色色块检测，辅助判断拐角和路口。
@@ -47,5 +58,6 @@
 | `find_lines` 模式选择 | `linetrack.py:120-131` |
 | 角度和 y 位置分类 | `linetrack.py:140-150` |
 | 宽松模式提前退出判断 | `linetrack.py:238-248` |
-| 第一个拐角后开启宽松模式 | `linetrack.py:537-542` |
-| 进入迷宫时关闭宽松模式 | `linetrack.py:355-359` |
+| 迷宫出口盲区复查 | `linetrack.py:213-223`、`linetrack.py:283-289`、`linetrack.py:322-328` |
+| 第一个拐角后开启宽松模式 | `linetrack.py:570-575` |
+| 进入迷宫时关闭宽松模式 | `linetrack.py:381-386` |

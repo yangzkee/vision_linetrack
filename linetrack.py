@@ -44,6 +44,7 @@ wait_ahead_frames = 0 # 统计前方有线的帧数
 wait_left_frames = 0  # 统计左边有线的帧数
 wait_right_frames = 0 # 统计右边有线的帧数
 post_turn_blind = 0   # 转向后的物理驶离盲区帧数 (防止二次触发残影)
+blind_seen_exit = False # 迷宫找出口时，盲区内是否看到过疑似出口
 corner_push_count = 0  
 pivot_wait_time = 0   
 pivot_start_time = 0
@@ -207,10 +208,19 @@ while 1:
     if has_right: img.draw_rect(160, 90, 160, 150, color=image.COLOR_BLUE, thickness=2)
     # 绘制远端检测框 (起点 30，宽 260，高 60)
     img.draw_rect(30, 0, 260, 60, color=image.COLOR_YELLOW if has_ahead else image.COLOR_GRAY, thickness=2)
-     # 2. 状态机逻辑处理
+    # 2. 状态机逻辑处理
     if current_time - last_send_time >= SEND_INTERVAL:
         if post_turn_blind > 0:
             post_turn_blind -= 1
+            if post_turn_blind == 0 and blind_seen_exit and flag_t == 1 and path_offset != 0:
+                state = "BACKWARD_SEARCH"
+                backward_frames = 0
+                blind_seen_exit = False
+                send_cmd(0, 0, 0, "Blind_Exit_Recheck")
+                print(">>> Blind-zone exit candidate detected, backing up to recheck...")
+                last_send_time = current_time
+                disp.show(img)
+                continue
             
         # --- 紧急停止: 红色色块检测 ---
         # 只要红色色块面积超过一半，强制常发停车指令，不分状态
@@ -269,6 +279,14 @@ while 1:
                     vx = 0
                     
                 send_cmd(vx, vy, w)
+
+                if post_turn_blind > 0 and flag_t == 1 and path_offset != 0:
+                    # 保留转向盲区，但在迷宫找出口时记录盲区内出现过的疑似出口
+                    if (path_offset < 0 and has_right) or (path_offset > 0 and has_left):
+                        blind_seen_exit = True
+                    if round_exit_ready:
+                        if (path_offset < 0 and has_left) or (path_offset > 0 and has_right):
+                            blind_seen_exit = True
                 
                 if (has_left or has_right) and post_turn_blind == 0:
                     # 只有可能会触发转弯的情况才需要停，直行的情况不用停 (flag_t=0时的十字路口)
@@ -301,6 +319,14 @@ while 1:
                 if is_between_corner_and_maze:
                     loose_exit_straight_frames = 0
                 # 竖线直接丢失的情况
+                if post_turn_blind > 0 and flag_t == 1 and path_offset != 0:
+                    # 竖线短暂丢失时，也记录盲区内出现过的疑似出口
+                    if (path_offset < 0 and has_right) or (path_offset > 0 and has_left):
+                        blind_seen_exit = True
+                    if round_exit_ready:
+                        if (path_offset < 0 and has_left) or (path_offset > 0 and has_right):
+                            blind_seen_exit = True
+
                 if (has_left or has_right) and post_turn_blind == 0:
                     state = "WAIT_FOR_CONFIRM"
                     approach_latch = 0 # 进站清除锁死
@@ -357,6 +383,7 @@ while 1:
                             is_first_zone = False              # 安全兜底
                             is_between_corner_and_maze = False # 已经切入迷宫，结束放宽阈值模式
                             loose_exit_straight_frames = 0
+                            blind_seen_exit = False
                             # 通知单片机：即将进入迷宫 (采用10字节脉冲，提高稳定性)
                             serial0.write(bytes([0x66] * 10))
                         flag_t = 1
@@ -374,6 +401,7 @@ while 1:
                                 flag_t = 0
                                 maze_curve_memory = 0
                                 round_lock_start_time = -1
+                                blind_seen_exit = False
                             else:
                                 # === 方形迷宫逻辑：无弧线，左进右出(反向抵消) ===
                                 turn_direction = 1 if path_offset < 0 else -1
@@ -396,6 +424,7 @@ while 1:
                                 flag_t = 0
                                 maze_curve_memory = 0
                                 round_lock_start_time = -1
+                                blind_seen_exit = False
                         elif path_offset < 0 and round_exit_ready:
                             # ！！！圆形红线出口条件：锁定 1.5 秒后，允许同向转出 ！！！
                             should_turn = True
@@ -404,6 +433,7 @@ while 1:
                             flag_t = 0
                             maze_curve_memory = 0
                             round_lock_start_time = -1
+                            blind_seen_exit = False
                 elif voted_right:
                     if not voted_ahead:
                         # 确认为 拐角
@@ -421,6 +451,7 @@ while 1:
                                 flag_t = 0
                                 maze_curve_memory = 0
                                 round_lock_start_time = -1
+                                blind_seen_exit = False
                         elif path_offset > 0 and round_exit_ready:
                             # ！！！圆形特权：原来右拐进来，锁定 1.5 秒后，遇到右单边同向转出 ！！！
                             should_turn = True
@@ -429,6 +460,7 @@ while 1:
                             flag_t = 0
                             maze_curve_memory = 0
                             round_lock_start_time = -1
+                            blind_seen_exit = False
                 
                 if not voted_left and not voted_right:
                     # 1. 连前提竖线都没有 (彻底冲脱轨了) 
@@ -499,6 +531,7 @@ while 1:
             else:
                 # 倒退完毕，由于确定这里是路口，切回 TRACKING 可能会再次超调。
                 # 直接跳转回 WAIT_FOR_CONFIRM 让它站在原地重新仔细看线！
+                blind_seen_exit = False
                 state = "WAIT_FOR_CONFIRM"
                 approach_latch = 0 # 进站清除锁死
                 wait_start_time = current_time
