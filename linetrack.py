@@ -11,6 +11,8 @@ VY_CURVE = 40.0     # 弯道速度设为 40
 ANGLE_THRESHOLD = 30 # 角度阈值，小于该值认为是对准直线
 KP_POS = 0.4
 KP_ROT = 0.3
+AFTER_MAZE_KP_POS = 0.5
+AFTER_MAZE_KP_ROT = 0.2
 last_send_time = 0
 SEND_INTERVAL = 50  
 TURN_W = 45      # 基础转弯角速度
@@ -48,6 +50,7 @@ blind_seen_exit = False # 迷宫找出口时，盲区内是否看到过疑似出
 corner_push_count = 0  
 pivot_wait_time = 0   
 pivot_start_time = 0
+pivot_rot_pulse_count = 0
 turn_direction = 1    
 approach_latch = 0    # 预警锁死倒计时，防止闪烁导致车头扭动
 backward_frames = 0   # 倒退帧计数器
@@ -59,6 +62,7 @@ loose_exit_straight_frames = 0 # 宽松模式下连续对正直线的帧数，�
 radar_already_done = False # 新增：记录当前迷宫是否已执行过雷达探测
 round_lock_start_time = -1 # 记录圆弧迷宫锁定开始时间(ms)
 radar_post_guard = False   # 雷达结束后，到驶出当前迷宫前的倒车复查保护
+after_maze_tight_mode = False # 走出雷达迷宫后，到终点前使用开头的最紧寻线模式
 is_between_corner_and_maze = False # 标记：是否处于“第一个拐角之后、进入第一个迷宫之前”
 is_first_zone = True               # 新增：标记是否处于“最开始的第一段直线路段” (对应 111 工程逻辑)
 
@@ -114,20 +118,20 @@ while 1:
     
     # 0.2 远端前方检测 (全宽 ROI)
     # 为了避免与两侧横线干扰，前方检测检查屏幕最顶部小范围区域 (高度降为 60)
-    # 把检测框进一步横向扩大：起点 30，宽度 260（即从 x=30 到 x=290 处），左右各留白 30 像素
-    ahead_blobs = img.find_blobs(BLACK_THRESHOLDS, roi=(30, 0, 260, 60), 
+    # 前方检测框：从 x=50 到 x=270，左右各留白 50 像素
+    ahead_blobs = img.find_blobs(BLACK_THRESHOLDS, roi=(50, 0, 220, 60), 
                                  area_threshold=500, merge=True)
     has_ahead = len(ahead_blobs) > 0
 
     # 针对第一个拐角后曲线的专门优化：
     # 当处于第一个拐角和第一个迷宫之间时 (is_between_corner_and_maze 为 True)，放宽限制捕获强曲线。
     # 其他时候 (包括迷宫内 flag_t=1 以及其他赛道路段) 都使用收紧后的 Tight 模式以防干扰。
-    if is_first_zone:
+    if is_first_zone or after_maze_tight_mode:
         # 完全匹配 111 工程：极度收紧，过滤一切杂讯，只找最粗最长的直线
         lines = img.find_lines(threshold=1500)
     elif is_between_corner_and_maze:
         # 再放宽一档：优先抓住小圆弧和弱直线碎片，减少第一个拐角后的漏检
-        lines = img.find_lines(threshold=450, theta_margin=50, rho_margin=40, x_stride=1)
+        lines = img.find_lines(threshold=800, theta_margin=50, rho_margin=40, x_stride=1)
     else:
         # 其他时候（迷宫内及后续路段）：使用当前项目的默认平衡基准
         lines = img.find_lines(threshold=800)
@@ -207,18 +211,29 @@ while 1:
         
     if has_left: img.draw_rect(0, 90, 160, 150, color=image.COLOR_GREEN, thickness=2)
     if has_right: img.draw_rect(160, 90, 160, 150, color=image.COLOR_BLUE, thickness=2)
-    # 绘制远端检测框 (起点 30，宽 260，高 60)
-    img.draw_rect(30, 0, 260, 60, color=image.COLOR_YELLOW if has_ahead else image.COLOR_GRAY, thickness=2)
+    # 绘制远端检测框 (起点 50，宽 220，高 60)
+    img.draw_rect(50, 0, 220, 60, color=image.COLOR_YELLOW if has_ahead else image.COLOR_GRAY, thickness=2)
     # 2. 状态机逻辑处理
     if current_time - last_send_time >= SEND_INTERVAL:
         if post_turn_blind > 0:
             post_turn_blind -= 1
             if post_turn_blind == 0 and blind_seen_exit and flag_t == 1 and path_offset != 0 and not radar_post_guard:
-                state = "BACKWARD_SEARCH"
-                backward_frames = 0
                 blind_seen_exit = False
-                send_cmd(0, 0, 0, "Blind_Exit_Recheck")
-                print(">>> Blind-zone exit candidate detected, backing up to recheck...")
+                if has_left or has_right:
+                    state = "WAIT_FOR_CONFIRM"
+                    approach_latch = 0
+                    wait_start_time = current_time
+                    wait_total_frames = 0
+                    wait_ahead_frames = 0
+                    wait_left_frames = 0
+                    wait_right_frames = 0
+                    send_cmd(0, 0, 0, "Blind_Exit_Confirm")
+                    print(">>> Blind-zone exit candidate still visible, confirming without backing up...")
+                else:
+                    state = "BACKWARD_SEARCH"
+                    backward_frames = 0
+                    send_cmd(0, 0, 0, "Blind_Exit_Recheck")
+                    print(">>> Blind-zone exit candidate left view, backing up to recheck...")
                 last_send_time = current_time
                 disp.show(img)
                 continue
@@ -271,8 +286,10 @@ while 1:
                     # 第一个拐角到第一个迷宫前使用更慢速度，配合宽松识别稳定通过小圆弧
                     vy = 15.0
                     straight_frames = 0
-                vx = pos_err * KP_POS
-                w = (best_vertical.theta() - 180 if best_vertical.theta() > 90 else best_vertical.theta()) * KP_ROT
+                active_kp_pos = AFTER_MAZE_KP_POS if after_maze_tight_mode else KP_POS
+                active_kp_rot = AFTER_MAZE_KP_ROT if after_maze_tight_mode else KP_ROT
+                vx = pos_err * active_kp_pos
+                w = (best_vertical.theta() - 180 if best_vertical.theta() > 90 else best_vertical.theta()) * active_kp_rot
                 
                 # 用户要求：一旦上半屏幕提前发现了粗横线，在抵达停车警戒线之前彻底锁死 vx=0
                 # 取消 w 的锁定，允许小车靠视觉调整车头朝向
@@ -571,9 +588,10 @@ while 1:
                 state = "PIVOTING"
                 pivot_wait_time = 0
                 pivot_start_time = current_time
+                pivot_rot_pulse_count = 0
 
         elif state == "PIVOTING":
-            if best_vertical and (current_time - pivot_start_time > 1000):
+            if pivot_rot_pulse_count >= 1 and best_vertical and (current_time - pivot_start_time > 1000):
                 state = "TRACKING"
                 # 设置 1 秒 (20帧) 的物理驶离盲区
                 post_turn_blind = 20 
@@ -581,6 +599,10 @@ while 1:
                 lost_line_count = 0  # 重置脱轨计时器
                 # 如果这个转向使我们真正走出了迷宫，任务达成
                 if flag_t == 0:
+                    if radar_post_guard:
+                        after_maze_tight_mode = True
+                        is_between_corner_and_maze = False
+                        loose_exit_straight_frames = 0
                     radar_post_guard = False
                     blind_seen_exit = False
                     radar_already_done = False # 出迷宫后重置雷达标记
@@ -595,6 +617,7 @@ while 1:
                     # 根据用户要求：仅第二次迷宫自转 30 度，其他时候 45 度
                     current_w = 30 if maze_index == 2 else 45
                     send_cmd(0, 0, current_w * turn_direction, "Rot_Pulse")
+                    pivot_rot_pulse_count += 1
                     pivot_wait_time = current_time # 记录旋转动作的时间，开始计时
                 else:
                     # 在等待 2.5 秒期间发送停止，让图像稳定
