@@ -27,6 +27,7 @@ AREA_THRESHOLD = 600
 PIXELS_THRESHOLD = 600
 WIDTH_THRESHOLD = 100
 EMERGENCY_STOP_AREA = (320 * 240) // 2       # 占据屏幕一半以上的面积 (约 38400)
+RED_PUSH_FRAMES = 30
 
 # --- 状态机变量 ---
 state = "TRACKING" # TRACKING, WAIT_FOR_CONFIRM, RADAR_RECOGNITION, PRE_CORNER, PIVOTING
@@ -66,6 +67,10 @@ radar_post_guard = False   # 雷达结束后，到驶出当前迷宫前的倒车
 after_maze_tight_mode = False # 走出雷达迷宫后，到终点前使用开头的最紧寻线模式
 after_radar_final_arc_pending = False # 雷达迷宫走出后，等待最后一个小圆弧特殊处理
 after_radar_takeover_start_time = -1 # 雷达迷宫走出后，重新看到线并稳定巡线的起始时间
+corner_detection_block_until = -1 # 暂时禁止拐角识别，只允许正常寻线
+red_push_frames_remaining = 0     # 红色停车后继续前冲的剩余帧数
+red_trigger_latched = False       # 红色触发锁，避免同一片红色反复触发
+red_final_stop_active = False     # 红色盲冲完成后的最终静止锁
 is_between_corner_and_maze = False # 标记：是否处于“第一个拐角之后、进入第一个迷宫之前”
 is_first_zone = True               # 新增：标记是否处于“最开始的第一段直线路段” (对应 111 工程逻辑)
 
@@ -245,13 +250,35 @@ while 1:
         # 只要红色色块面积超过一半，强制常发停车指令，不分状态
         red_blobs = img.find_blobs(RED_THRESHOLDS, area_threshold=5000, pixels_threshold=5000, merge=True)
         total_red_area = sum([b.pixels() for b in red_blobs])
-        if total_red_area >= EMERGENCY_STOP_AREA:
-            send_cmd(0, 0, 0, "RED_STOP")
-            img.draw_string(10, 80, "EMERGENCY STOP: RED!", color=image.COLOR_RED, scale=2.0)
+        red_visible = total_red_area >= EMERGENCY_STOP_AREA
+        if red_final_stop_active:
+            send_cmd(0, 0, 0, "RED_FINAL_STOP")
+            img.draw_string(10, 80, "FINAL STOP: RED!", color=image.COLOR_RED, scale=2.0)
             img.draw_rect(0, 0, 320, 240, color=image.COLOR_RED, thickness=5)
             last_send_time = current_time
             disp.show(img)
             continue
+        if red_push_frames_remaining > 0:
+            send_cmd(0, 40.0, 0, "RED_PUSH_FORWARD")
+            img.draw_string(10, 80, "RED PUSH FORWARD", color=image.COLOR_RED, scale=2.0)
+            img.draw_rect(0, 0, 320, 240, color=image.COLOR_RED, thickness=5)
+            red_push_frames_remaining -= 1
+            if red_push_frames_remaining == 0:
+                red_final_stop_active = True
+            last_send_time = current_time
+            disp.show(img)
+            continue
+        if red_visible and not red_trigger_latched:
+            send_cmd(0, 0, 0, "RED_STOP")
+            img.draw_string(10, 80, "EMERGENCY STOP: RED!", color=image.COLOR_RED, scale=2.0)
+            img.draw_rect(0, 0, 320, 240, color=image.COLOR_RED, thickness=5)
+            red_push_frames_remaining = RED_PUSH_FRAMES
+            red_trigger_latched = True
+            last_send_time = current_time
+            disp.show(img)
+            continue
+        if not red_visible and red_push_frames_remaining == 0 and not red_final_stop_active:
+            red_trigger_latched = False
 
         if state == "TRACKING":
             if approach_latch > 0:
@@ -269,6 +296,7 @@ while 1:
                         print(">>> Post-radar takeover: request LEFT fixed arc sequence")
                     after_radar_final_arc_pending = False
                     after_radar_takeover_start_time = -1
+                    corner_detection_block_until = current_time + 7000
             else:
                 after_radar_takeover_start_time = -1
                 
@@ -327,7 +355,7 @@ while 1:
                         if (path_offset < 0 and has_left) or (path_offset > 0 and has_right):
                             blind_seen_exit = True
                 
-                if (not after_radar_final_arc_pending or flag_t != 0) and (has_left or has_right) and post_turn_blind == 0:
+                if current_time >= corner_detection_block_until and (not after_radar_final_arc_pending or flag_t != 0) and (has_left or has_right) and post_turn_blind == 0:
                     # 只有可能会触发转弯的情况才需要停，直行的情况不用停 (flag_t=0时的十字路口)
                     will_turn = False
                     if has_left and has_right and not has_ahead: will_turn = True # T字
@@ -366,7 +394,7 @@ while 1:
                         if (path_offset < 0 and has_left) or (path_offset > 0 and has_right):
                             blind_seen_exit = True
 
-                if (not after_radar_final_arc_pending or flag_t != 0) and (has_left or has_right) and post_turn_blind == 0:
+                if current_time >= corner_detection_block_until and (not after_radar_final_arc_pending or flag_t != 0) and (has_left or has_right) and post_turn_blind == 0:
                     state = "WAIT_FOR_CONFIRM"
                     approach_latch = 0 # 进站清除锁死
                     wait_start_time = current_time
@@ -420,8 +448,8 @@ while 1:
                     if not voted_ahead:
                         # 确认为 T字 (前方没线，双边有线)
                         should_turn = True
-                        turn_direction = -1
                         if flag_t == 0: # 仅当真正从赛道外部“切入”迷宫时，增加迷宫计数器
+                            turn_direction = -1
                             maze_index += 1
                             is_first_zone = False              # 安全兜底
                             is_between_corner_and_maze = False # 已经切入迷宫，结束放宽阈值模式
@@ -429,8 +457,12 @@ while 1:
                             blind_seen_exit = False
                             # 通知单片机：即将进入迷宫 (采用10字节脉冲，提高稳定性)
                             serial0.write(bytes([0x66] * 10))
+                            path_offset -= 1
+                        else:
+                            # 已在迷宫内且未到出口条件时，T字路口始终按让 path_offset 逼近 0 的方向拐弯
+                            turn_direction = 1 if path_offset < 0 else -1
+                            path_offset += (1 if turn_direction == 1 else -1)
                         flag_t = 1
-                        path_offset -= 1
                         maze_curve_memory = 0 # 每次新进迷宫，清空弧线记忆！
                         round_lock_start_time = -1
                     else:
@@ -613,7 +645,13 @@ while 1:
                 pivot_rot_pulse_count = 0
 
         elif state == "PIVOTING":
-            if pivot_rot_pulse_count >= 1 and best_vertical and (current_time - pivot_start_time > 1000):
+            can_recover_from_line = False
+            if after_maze_tight_mode:
+                can_recover_from_line = best_vertical is not None
+            else:
+                can_recover_from_line = pivot_rot_pulse_count >= 1 and best_vertical and (current_time - pivot_start_time > 1000)
+
+            if can_recover_from_line:
                 state = "TRACKING"
                 # 设置 1 秒 (20帧) 的物理驶离盲区
                 post_turn_blind = 20 
