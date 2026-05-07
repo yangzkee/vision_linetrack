@@ -176,13 +176,13 @@ while 1:
     if best_vertical:
         global_theta_err = best_vertical.theta() - 180 if best_vertical.theta() > 90 else best_vertical.theta()
         
-        # 只要在迷宫内偏角大于 7 度，就认为当前正行驶在圆弧中，开始累积圆迷宫记忆
+        # 从第二个迷宫开始，偏角大于 7 度才累积圆弧迷宫记忆；第一个迷宫整段禁用圆弧锁定
         if abs(global_theta_err) > 7:
-            if flag_t == 1:
+            if flag_t == 1 and maze_index >= 2:
                 maze_curve_memory += 1
 
     # 圆弧迷宫锁定计时：检测到圆弧后开始按真实时间计时
-    if flag_t == 1 and maze_curve_memory > ROUND_DETECT_MEMORY:
+    if flag_t == 1 and maze_index >= 2 and maze_curve_memory > ROUND_DETECT_MEMORY:
         if round_lock_start_time < 0:
             round_lock_start_time = current_time
     elif flag_t == 0:
@@ -302,6 +302,9 @@ while 1:
                     vy = 80.0
                 if is_between_corner_and_maze:
                     # 第一个拐角到第一个迷宫前使用更慢速度，配合宽松识别稳定通过小圆弧
+                    vy = 15.0
+                    straight_frames = 0
+                elif after_maze_tight_mode:
                     vy = 15.0
                     straight_frames = 0
                 active_kp_pos = AFTER_MAZE_KP_POS if after_maze_tight_mode else KP_POS
@@ -438,7 +441,6 @@ while 1:
                                 # === 圆形迷宫逻辑：锁定 1.5 秒到后，左进左出 (同向) ===
                                 turn_direction = -1 if path_offset < 0 else 1
                                 path_offset = 0 # 直接归零出圈
-                                flag_t = 0
                                 maze_curve_memory = 0
                                 round_lock_start_time = -1
                                 blind_seen_exit = False
@@ -447,7 +449,6 @@ while 1:
                                 turn_direction = 1 if path_offset < 0 else -1
                                 path_offset += (1 if turn_direction == 1 else -1)
                                 if path_offset == 0:
-                                    flag_t = 0
                                     maze_curve_memory = 0
                                     round_lock_start_time = -1
                                     blind_seen_exit = False
@@ -638,7 +639,10 @@ while 1:
                 # 间歇性旋转逻辑：旋一次，停 2.5 秒给视觉识别
                 if current_time - pivot_wait_time >= 2500: # 2500ms 等待期满
                     # 根据用户要求：仅第二次迷宫自转 30 度，其他时候 45 度
-                    current_w = 30 if maze_index == 2 else 45
+                    if after_maze_tight_mode:
+                        current_w = 20
+                    else:
+                        current_w = 30 if maze_index == 2 else 45
                     if maze_index == 0 and pivot_rot_pulse_count == 0:
                         is_first_zone = False
                         is_between_corner_and_maze = True

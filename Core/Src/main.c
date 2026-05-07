@@ -272,9 +272,9 @@ int main(void)
         (HAL_GetTick() - final_arc_step_start_tick >= 3000)) {
       motion_done = 0;
       if (final_arc_direction == 1) {
-        Dcar_SendArc(0.1f, 170.0f, 10.0f);
+        Dcar_SendArc(0.1f, 180.0f, 10.0f);
       } else if (final_arc_direction == 2) {
-        Dcar_SendArc(0.1f, -170.0f, 10.0f);
+        Dcar_SendArc(0.1f, -180.0f, 10.0f);
       }
       final_arc_step_start_tick = HAL_GetTick();
       move_seq_state = SEQ_FINAL_ARC_TURN;
@@ -361,9 +361,9 @@ int main(void)
       } else if (move_seq_state == SEQ_FINAL_ARC_FORWARD) {
         motion_done = 0;
         if (final_arc_direction == 1) {
-          Dcar_SendArc(0.1f, 170.0f, 10.0f);
+          Dcar_SendArc(0.1f, 180.0f, 10.0f);
         } else if (final_arc_direction == 2) {
-          Dcar_SendArc(0.1f, -170.0f, 10.0f);
+          Dcar_SendArc(0.1f, -180.0f, 10.0f);
         }
         final_arc_step_start_tick = HAL_GetTick();
         move_seq_state = SEQ_FINAL_ARC_TURN;
