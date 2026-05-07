@@ -52,6 +52,7 @@ pivot_wait_time = 0
 pivot_start_time = 0
 pivot_rot_pulse_count = 0
 turn_direction = 1    
+first_corner_direction = 0 # 第一个普通拐角方向：1为右，-1为左
 approach_latch = 0    # 预警锁死倒计时，防止闪烁导致车头扭动
 backward_frames = 0   # 倒退帧计数器
 lost_line_count = 0   # 彻底丢失所有先线的帧计数器
@@ -63,6 +64,8 @@ radar_already_done = False # 新增：记录当前迷宫是否已执行过雷达
 round_lock_start_time = -1 # 记录圆弧迷宫锁定开始时间(ms)
 radar_post_guard = False   # 雷达结束后，到驶出当前迷宫前的倒车复查保护
 after_maze_tight_mode = False # 走出雷达迷宫后，到终点前使用开头的最紧寻线模式
+after_radar_final_arc_pending = False # 雷达迷宫走出后，等待最后一个小圆弧特殊处理
+after_radar_takeover_start_time = -1 # 雷达迷宫走出后，重新看到线并稳定巡线的起始时间
 is_between_corner_and_maze = False # 标记：是否处于“第一个拐角之后、进入第一个迷宫之前”
 is_first_zone = True               # 新增：标记是否处于“最开始的第一段直线路段” (对应 111 工程逻辑)
 
@@ -253,6 +256,21 @@ while 1:
         if state == "TRACKING":
             if approach_latch > 0:
                 approach_latch -= 1
+
+            if after_radar_final_arc_pending and flag_t == 0 and best_vertical:
+                if after_radar_takeover_start_time < 0:
+                    after_radar_takeover_start_time = current_time
+                elif current_time - after_radar_takeover_start_time >= 1000:
+                    if first_corner_direction > 0:
+                        serial0.write(bytes([0x88] * 10))
+                        print(">>> Post-radar takeover: request RIGHT fixed arc sequence")
+                    elif first_corner_direction < 0:
+                        serial0.write(bytes([0x44] * 10))
+                        print(">>> Post-radar takeover: request LEFT fixed arc sequence")
+                    after_radar_final_arc_pending = False
+                    after_radar_takeover_start_time = -1
+            else:
+                after_radar_takeover_start_time = -1
                 
             if best_vertical or has_left or has_right:
                 lost_line_count = 0
@@ -306,7 +324,7 @@ while 1:
                         if (path_offset < 0 and has_left) or (path_offset > 0 and has_right):
                             blind_seen_exit = True
                 
-                if (has_left or has_right) and post_turn_blind == 0:
+                if (not after_radar_final_arc_pending or flag_t != 0) and (has_left or has_right) and post_turn_blind == 0:
                     # 只有可能会触发转弯的情况才需要停，直行的情况不用停 (flag_t=0时的十字路口)
                     will_turn = False
                     if has_left and has_right and not has_ahead: will_turn = True # T字
@@ -345,7 +363,7 @@ while 1:
                         if (path_offset < 0 and has_left) or (path_offset > 0 and has_right):
                             blind_seen_exit = True
 
-                if (has_left or has_right) and post_turn_blind == 0:
+                if (not after_radar_final_arc_pending or flag_t != 0) and (has_left or has_right) and post_turn_blind == 0:
                     state = "WAIT_FOR_CONFIRM"
                     approach_latch = 0 # 进站清除锁死
                     wait_start_time = current_time
@@ -438,6 +456,8 @@ while 1:
                         # 确认为 拐角
                         should_turn = True
                         turn_direction = -1
+                        if flag_t == 0 and first_corner_direction == 0:
+                            first_corner_direction = -1
                         if flag_t == 1: path_offset -= 1
                     elif flag_t == 1:
                         # 在迷宫中遇到了向左的单边十字路口（寻找出口）
@@ -465,6 +485,8 @@ while 1:
                         # 确认为 拐角
                         should_turn = True
                         turn_direction = 1
+                        if flag_t == 0 and first_corner_direction == 0:
+                            first_corner_direction = 1
                         if flag_t == 1: path_offset += 1
                     elif flag_t == 1:
                         # 在迷宫中遇到了向右的单边十字路口
@@ -553,7 +575,6 @@ while 1:
                     blind_seen_exit = False
                     state = "PRE_CORNER"
                     corner_push_count = 0
-
         elif state == "BACKWARD_SEARCH":
             if backward_frames < 10: # 假设匀速倒退 15 帧 (0.75秒) 大约对应 0.1 米
                 send_cmd(0, -20.0, 0, "Backward")
@@ -603,6 +624,8 @@ while 1:
                         after_maze_tight_mode = True
                         is_between_corner_and_maze = False
                         loose_exit_straight_frames = 0
+                        after_radar_final_arc_pending = True
+                        after_radar_takeover_start_time = -1
                     radar_post_guard = False
                     blind_seen_exit = False
                     radar_already_done = False # 出迷宫后重置雷达标记
@@ -616,6 +639,10 @@ while 1:
                 if current_time - pivot_wait_time >= 2500: # 2500ms 等待期满
                     # 根据用户要求：仅第二次迷宫自转 30 度，其他时候 45 度
                     current_w = 30 if maze_index == 2 else 45
+                    if maze_index == 0 and pivot_rot_pulse_count == 0:
+                        is_first_zone = False
+                        is_between_corner_and_maze = True
+                        loose_exit_straight_frames = 0
                     send_cmd(0, 0, current_w * turn_direction, "Rot_Pulse")
                     pivot_rot_pulse_count += 1
                     pivot_wait_time = current_time # 记录旋转动作的时间，开始计时

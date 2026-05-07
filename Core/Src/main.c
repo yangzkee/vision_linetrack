@@ -80,6 +80,11 @@ volatile uint8_t radar_parsing_enabled = 0;
 volatile uint8_t radar_trigger_count = 0;
 volatile uint8_t radar_requested = 0;
 uint8_t radar_response_ready = 0;
+volatile uint8_t final_arc_right_count = 0;
+volatile uint8_t final_arc_left_count = 0;
+volatile uint8_t final_arc_requested = 0;
+volatile uint8_t final_arc_direction = 0; // 1: right, 2: left
+uint32_t final_arc_step_start_tick = 0;
 
 /* Control States */
 typedef enum { ODOM_IDLE, ODOM_REQUESTED, ODOM_DONE } OdomTaskState_t;
@@ -110,7 +115,9 @@ typedef enum {
   SEQ_SPECIAL6_ROUTE_A_STEP3,
   SEQ_SPECIAL6_ROUTE_B_STEP1,
   SEQ_SPECIAL6_ROUTE_B_STEP2,
-  SEQ_SPECIAL6_ROUTE_B_STEP3
+  SEQ_SPECIAL6_ROUTE_B_STEP3,
+  SEQ_FINAL_ARC_FORWARD,
+  SEQ_FINAL_ARC_TURN
 } MoveSequenceState_t;
 MoveSequenceState_t move_seq_state = SEQ_IDLE;
 uint8_t stop_cmd_count = 0;
@@ -200,7 +207,8 @@ int main(void)
 
         /* 将 0-100 的百分比映射到底盘底层需要的数值 (保持与原逻辑一致) */
         /* 屏蔽雷达避障期间视觉发来的干扰 (防拉扯) */
-        if (Radar_GetScanState() == RADAR_SCAN_IDLE || Radar_GetScanState() == RADAR_SCAN_DONE) {
+        if ((Radar_GetScanState() == RADAR_SCAN_IDLE || Radar_GetScanState() == RADAR_SCAN_DONE) &&
+            move_seq_state == SEQ_IDLE) {
              Dcar_SendVel((vx_in / 100.0f) * 40.0f, (vy_in / 100.0f) * 40.0f, w_in);
         }
 
@@ -248,6 +256,33 @@ int main(void)
       memset(resp_buf, resp_byte, 10);
       HAL_UART_Transmit(&huart2, resp_buf, 10, 100);
       Radar_Reset();
+    }
+
+    if (final_arc_requested &&
+        (Radar_GetScanState() == RADAR_SCAN_IDLE || Radar_GetScanState() == RADAR_SCAN_DONE) &&
+        move_seq_state == SEQ_IDLE) {
+      final_arc_requested = 0;
+      motion_done = 0;
+      Dcar_SendPos(0.0f, 0.6f, 0.0f, 20.0f);
+      final_arc_step_start_tick = HAL_GetTick();
+      move_seq_state = SEQ_FINAL_ARC_FORWARD;
+    }
+
+    if (move_seq_state == SEQ_FINAL_ARC_FORWARD &&
+        (HAL_GetTick() - final_arc_step_start_tick >= 3000)) {
+      motion_done = 0;
+      if (final_arc_direction == 1) {
+        Dcar_SendArc(0.1f, 170.0f, 10.0f);
+      } else if (final_arc_direction == 2) {
+        Dcar_SendArc(0.1f, -170.0f, 10.0f);
+      }
+      final_arc_step_start_tick = HAL_GetTick();
+      move_seq_state = SEQ_FINAL_ARC_TURN;
+    } else if (move_seq_state == SEQ_FINAL_ARC_TURN &&
+               (HAL_GetTick() - final_arc_step_start_tick >= 4000)) {
+      move_seq_state = SEQ_IDLE;
+      stop_cmd_count = 0;
+      final_arc_direction = 0;
     }
 
     /* 只有在非雷达扫描期间，才处理巡线序列的步进信号 */
@@ -323,6 +358,19 @@ int main(void)
         move_seq_state = SEQ_IDLE;
         stop_cmd_count = 0;
         Radar_Reset();
+      } else if (move_seq_state == SEQ_FINAL_ARC_FORWARD) {
+        motion_done = 0;
+        if (final_arc_direction == 1) {
+          Dcar_SendArc(0.1f, 170.0f, 10.0f);
+        } else if (final_arc_direction == 2) {
+          Dcar_SendArc(0.1f, -170.0f, 10.0f);
+        }
+        final_arc_step_start_tick = HAL_GetTick();
+        move_seq_state = SEQ_FINAL_ARC_TURN;
+      } else if (move_seq_state == SEQ_FINAL_ARC_TURN) {
+        move_seq_state = SEQ_IDLE;
+        stop_cmd_count = 0;
+        final_arc_direction = 0;
       }
     }
 
@@ -374,20 +422,44 @@ void SystemClock_Config(void)
 void HAL_UART_RxCpltCallback(UART_HandleTypeDef *huart) {
   if (huart->Instance == USART2) {
     if (uart2_rx_byte == 0x55) {
+      final_arc_right_count = 0;
+      final_arc_left_count = 0;
       radar_trigger_count++;
       if (radar_trigger_count >= 5) {
         radar_requested = 1;
         radar_trigger_count = 0;
       }
     } else if (uart2_rx_byte == 0x66) {
+      final_arc_right_count = 0;
+      final_arc_left_count = 0;
       /* 识别进入迷宫的脉冲信号 */
       maze_enter_count++;
       if (maze_enter_count >= 5) {
         maze_enter_flag = 1;
         maze_enter_count = 0;
       }
+    } else if (uart2_rx_byte == 0x88) {
+      radar_trigger_count = 0;
+      final_arc_right_count++;
+      final_arc_left_count = 0;
+      if (final_arc_right_count >= 5) {
+        final_arc_requested = 1;
+        final_arc_direction = 1;
+        final_arc_right_count = 0;
+      }
+    } else if (uart2_rx_byte == 0x44) {
+      radar_trigger_count = 0;
+      final_arc_left_count++;
+      final_arc_right_count = 0;
+      if (final_arc_left_count >= 5) {
+        final_arc_requested = 1;
+        final_arc_direction = 2;
+        final_arc_left_count = 0;
+      }
     } else {
       radar_trigger_count = 0; // 若中间穿插了其他字符，重置计数
+      final_arc_right_count = 0;
+      final_arc_left_count = 0;
       if (uart2_rx_byte == '\n' || uart2_rx_byte == '\r') {
         if (uart2_rx_idx > 0) {
           uart2_rx_buf[uart2_rx_idx] = '\0';

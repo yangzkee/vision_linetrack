@@ -15,6 +15,7 @@ extern UART_HandleTypeDef huart1;
 #define SUB_CMD_VEL_MOTION    0x67
 #define SUB_CMD_ADAPTIVE_DISP  0x65
 #define SUB_CMD_ROTATION       0x66
+#define SUB_CMD_ARC_DISP       0x63
 #define SUB_CMD_NO_HEAD_LINE   0x62
 
 /* Data Access Commands */
@@ -131,6 +132,29 @@ void Dcar_SendVel(float V_x, float V_y, float V_z) {
     memcpy(&frame[8], &vy, 2);
     memcpy(&frame[10], &vz, 2);
     
+    frame[12] = FRAME_TAIL;
+    _add_checksum(frame, 0x06);
+    _send_frame(frame, 15);
+}
+
+void Dcar_SendArc(float radius, float angle, float speed) {
+    int16_t radius_raw = (int16_t)(radius * SCALE_ANGLE);
+    int16_t angle_raw = (int16_t)(angle * SCALE_ANGLE);
+    int16_t speed_raw = (int16_t)(speed * SCALE_VELOCITY);
+
+    /* Frame: Header(5) + Len(1) + Data(6) + Tail(1) + Checksum(2) = 15 bytes */
+    uint8_t frame[15];
+    frame[0] = FRAME_HEADER;
+    frame[1] = ROBOT_ID;
+    frame[2] = PC_ID;
+    frame[3] = CMD_MOTION_BASE;
+    frame[4] = SUB_CMD_ARC_DISP;
+    frame[5] = 0x06;
+
+    memcpy(&frame[6], &radius_raw, 2);
+    memcpy(&frame[8], &angle_raw, 2);
+    memcpy(&frame[10], &speed_raw, 2);
+
     frame[12] = FRAME_TAIL;
     _add_checksum(frame, 0x06);
     _send_frame(frame, 15);

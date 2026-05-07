@@ -30,6 +30,14 @@ void Dcar_SendRot(float r_x, float r_y, float r_z, float r_max);
 void Dcar_SendVel(float V_x, float V_y, float V_z);
 
 /**
+ * @brief 圆弧运动 (Arc Displacement)
+ * @param radius 圆弧半径
+ * @param angle 圆弧角度 (度)
+ * @param speed 圆弧速度
+ */
+void Dcar_SendArc(float radius, float angle, float speed);
+
+/**
  * @brief 请求单次 ODOM 数据
  * @param freq 请求频率参数 (Hz)
  */
