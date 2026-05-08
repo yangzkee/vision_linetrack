@@ -55,6 +55,7 @@ uint8_t uart2_rx_buf[UART2_BUF_SIZE];
 uint8_t uart2_rx_idx = 0;
 uint8_t uart2_rx_byte = 0;
 volatile uint8_t uart2_line_complete = 0;
+volatile uint8_t line_aligned_ready = 0;
 
 /* UART1 Receive Buffer (from Chassis) */
 #define ODOM_FRAME_LEN 43
@@ -114,6 +115,7 @@ typedef enum {
   SEQ_SPECIAL6_ROUTE_B_STEP1,
   SEQ_SPECIAL6_ROUTE_B_STEP2,
   SEQ_SPECIAL6_ROUTE_B_STEP3,
+  SEQ_SPECIAL6_WAIT_LINE_ALIGN,
   SEQ_SPECIAL6_COMMON_FORWARD,
   SEQ_SPECIAL6_COMMON_ARC
 } MoveSequenceState_t;
@@ -168,6 +170,8 @@ uint32_t radar_align_last_cmd_ms = 0;
 #define VISION_ALIGN_START_CMD 0xA1
 #define VISION_ALIGN_STOP_CMD 0xA2
 #define VISION_FIFTH_PIVOT_HOLD_CMD 0xB1
+#define VISION_RADAR_RETRACK_CMD 0xC1
+#define VISION_LINE_ALIGNED_CMD 0xC2
 /* USER CODE END PV */
 
 /* Private function prototypes -----------------------------------------------*/
@@ -422,6 +426,14 @@ int main(void)
     Radar_UpdateObstacleScan();
     RadarAlign_UpdateTick();
 
+    if (move_seq_state == SEQ_SPECIAL6_WAIT_LINE_ALIGN && line_aligned_ready) {
+      line_aligned_ready = 0;
+      Dcar_SendVel(0, 0, 0);
+      Dcar_SendPos(0.0f, 0.6f, 0.0f, 20.0f);
+      move_seq_state = SEQ_SPECIAL6_COMMON_FORWARD;
+      motion_done = 0;
+    }
+
     if ((Radar_GetScanState() == RADAR_SCAN_IDLE ||
          Radar_GetScanState() == RADAR_SCAN_DONE) &&
         uart2_line_complete) {
@@ -442,6 +454,29 @@ int main(void)
           extern UART_HandleTypeDef huart4;
           HAL_UART_Transmit(&huart4, (uint8_t*)lora_msg, strlen(lora_msg), 100);
           pending_lora_type = 0;
+        }
+      } else if (move_seq_state == SEQ_SPECIAL6_WAIT_LINE_ALIGN) {
+        int vx_int, vy_int, w_int;
+
+        if (strncmp((char *)uart2_rx_buf, "LINE:ALIGNED", 12) == 0) {
+          line_aligned_ready = 0;
+          Dcar_SendVel(0, 0, 0);
+          Dcar_SendPos(0.0f, 0.6f, 0.0f, 20.0f);
+          move_seq_state = SEQ_SPECIAL6_COMMON_FORWARD;
+          motion_done = 0;
+        } else if (sscanf((char *)uart2_rx_buf, "Vx:%d Vy:%d W:%d", &vx_int,
+                          &vy_int, &w_int) == 3) {
+          if (vx_int == 0 && vy_int == 0 && w_int == 9999) {
+            pending_lora_type = 2;
+            pending_lora_time_ms = HAL_GetTick();
+
+            uint8_t req[1] = {0x77};
+            HAL_UART_Transmit(&huart2, req, 1, 10);
+            Dcar_SendVel(0, 0, 0);
+          } else {
+            Dcar_SendVel(scale_vision_linear(vx_int), scale_vision_linear(vy_int),
+                         scale_vision_angular(w_int));
+          }
         }
       } else if (move_seq_state == SEQ_SPECIAL6_ALIGN_BACKUP ||
                  move_seq_state == SEQ_SPECIAL6_FORWARD_PUSH) {
@@ -703,8 +738,9 @@ int main(void)
         Dcar_SendPos(-0.6f, 0.0f, 0.0f, 20.0f);
         move_seq_state = SEQ_SPECIAL6_ROUTE_A_STEP3;
       } else if (move_seq_state == SEQ_SPECIAL6_ROUTE_A_STEP3) {
-        Dcar_SendPos(0.0f, 0.75f, 0.0f, 20.0f);
-        move_seq_state = SEQ_SPECIAL6_COMMON_FORWARD;
+        Dcar_SendVel(0, 0, 0);
+        SendVisionModeCmd(VISION_RADAR_RETRACK_CMD);
+        move_seq_state = SEQ_SPECIAL6_WAIT_LINE_ALIGN;
       } else if (move_seq_state == SEQ_SPECIAL6_ROUTE_B_STEP1) {
         Dcar_SendPos(0.0f, 0.7f, 0.0f, 20.0f);
         move_seq_state = SEQ_SPECIAL6_ROUTE_B_STEP2;
@@ -712,11 +748,12 @@ int main(void)
         Dcar_SendPos(0.6f, 0.0f, 0.0f, 20.0f);
         move_seq_state = SEQ_SPECIAL6_ROUTE_B_STEP3;
       } else if (move_seq_state == SEQ_SPECIAL6_ROUTE_B_STEP3) {
-        Dcar_SendPos(0.0f, 0.75f, 0.0f, 20.0f);
-        move_seq_state = SEQ_SPECIAL6_COMMON_FORWARD;
+        Dcar_SendVel(0, 0, 0);
+        SendVisionModeCmd(VISION_RADAR_RETRACK_CMD);
+        move_seq_state = SEQ_SPECIAL6_WAIT_LINE_ALIGN;
       } else if (move_seq_state == SEQ_SPECIAL6_COMMON_FORWARD) {
-        float angle = (map_type == 2) ? 170.0f : -170.0f; // 地图二右转圆弧(+)，地图一左转圆弧(-)
-        Dcar_SendArc(0.1f, angle, 10.0f);
+        float angle = (map_type == 2) ? 180.0f : -180.0f; // 地图二右转圆弧(+)，地图一左转圆弧(-)
+        Dcar_SendArc(0.08f, angle, 10.0f);
         move_seq_state = SEQ_SPECIAL6_COMMON_ARC;
       } else if (move_seq_state == SEQ_SPECIAL6_COMMON_ARC) {
         move_seq_state = SEQ_IDLE;
@@ -772,7 +809,10 @@ void SystemClock_Config(void)
 /* USER CODE BEGIN 4 */
 void HAL_UART_RxCpltCallback(UART_HandleTypeDef *huart) {
   if (huart->Instance == USART2) {
-    if (uart2_rx_byte == '\n' || uart2_rx_byte == '\r') {
+    if (uart2_rx_byte == VISION_LINE_ALIGNED_CMD) {
+      line_aligned_ready = 1;
+      uart2_rx_idx = 0;
+    } else if (uart2_rx_byte == '\n' || uart2_rx_byte == '\r') {
       if (uart2_rx_idx > 0) {
         uart2_rx_buf[uart2_rx_idx] = '\0';
         uart2_line_complete = 1;

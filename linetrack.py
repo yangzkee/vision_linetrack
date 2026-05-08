@@ -24,8 +24,14 @@ PIVOT_RECOVERY_CONFIRM_FRAMES = 4  # 疑似找到主线后，连续确认 4 帧�
 ALIGN_START_CMD = 0xA1
 ALIGN_STOP_CMD = 0xA2
 FIFTH_PIVOT_HOLD_CMD = 0xB1
+RADAR_RETRACK_CMD = 0xC1
+LINE_ALIGNED_CMD = 0xC2
 RADAR_ALIGN_PUSH_FRAMES = 30
 FIFTH_PIVOT_MIN_PULSES = 3
+RADAR_RETRACK_STABLE_FRAMES = 5
+RADAR_RETRACK_X_DEADBAND = 10
+RADAR_RETRACK_ANGLE_DEADBAND = 5
+RED_PUSH_FRAMES = 30
 
 # --- 色块检测参数 ---
 # 获取黑色线的阈值 (参考 findblob.py)
@@ -42,9 +48,11 @@ pivot_recovery_count = 0  # 记录 PIVOTING 中疑似找到主线后的连续确
 turn_direction = 1    # 1为右转, -1为左转
 global_corner_count = 0 # 与STM32同步的过弯计数器
 red_stop_triggered = False # 用于控制红牌停车时，只发送一次 LORA 时间脉冲
+red_push_count = 0
 align_push_count = 0
 fifth_pivot_hold = False
 fifth_pivot_pulse_count = 0
+radar_retrack_align_count = 0
 
 cam = camera.Camera(320, 240)
 disp = display.Display()
@@ -67,6 +75,10 @@ def send_talign_lost():
 def send_talign_done():
     serial0.write_str("TALIGN:DONE\r\n")
     print("TALIGN({}): DONE".format(state))
+
+def send_line_aligned():
+    serial0.write(bytes([LINE_ALIGNED_CMD]))
+    print("LINE({}): 0xC2".format(state))
 
 while 1:
     # --- 响应单片机的请求 ---
@@ -93,6 +105,13 @@ while 1:
             fifth_pivot_pulse_count = 1
             pivot_recovery_count = 0
             print(">>> FIFTH_PIVOT_HOLD received, ignoring line until pulse 3")
+        if RADAR_RETRACK_CMD in rx_data:
+            state = "RADAR_RETRACK"
+            radar_retrack_align_count = 0
+            corner_push_count = 0
+            recovery_count = 0
+            pivot_recovery_count = 0
+            print(">>> RADAR_RETRACK received, searching line after obstacle")
         if 0x77 in rx_data or b'\x77' in rx_data:
             for _ in range(3):
                 serial0.write_str("TIME:" + get_beijing_time() + "\n")
@@ -163,27 +182,39 @@ while 1:
     current_time = time.time_ms()
     if current_time - last_send_time >= SEND_INTERVAL:
         
-        # --- 紧急停止: 红色色块检测 ---
-        # 只要红色色块面积超过一半，强制常发停车指令，不分状态
+        # --- 红色色块终点处理 ---
+        # 首次看到红色后先向前盲推，再停住。
         red_blobs = img.find_blobs(RED_THRESHOLDS, area_threshold=5000, pixels_threshold=5000, merge=True)
+        if red_stop_triggered:
+            if red_push_count < RED_PUSH_FRAMES:
+                send_cmd(0, 40, 0, "RED_PUSH")
+                red_push_count += 1
+            else:
+                send_cmd(0, 0, 0, "RED_STOP")
+            img.draw_string(10, 80, "RED FINISH", color=image.COLOR_RED, scale=2.0)
+            img.draw_rect(0, 0, 320, 240, color=image.COLOR_RED, thickness=5)
+            last_send_time = current_time
+            disp.show(img)
+            continue
+
         if red_blobs:
             total_red_area = sum([b.pixels() for b in red_blobs])
             if total_red_area >= EMERGENCY_STOP_AREA:
-                if not red_stop_triggered:
-                    # 99.99 * 100 会乘出 9999 的特殊 W 值通知单片机打 lora 时间
-                    send_cmd(0, 0, 99.99, "RED_STOP_LORA")
-                    red_stop_triggered = True
-                else:
-                    send_cmd(0, 0, 0, "RED_STOP")
-                img.draw_string(10, 80, "EMERGENCY STOP: RED!", color=image.COLOR_RED, scale=2.0)
+                red_stop_triggered = True
+                red_push_count = 0
+                send_cmd(0, 40, 0, "RED_PUSH")
+                red_push_count += 1
+                img.draw_string(10, 80, "RED FINISH", color=image.COLOR_RED, scale=2.0)
                 img.draw_rect(0, 0, 320, 240, color=image.COLOR_RED, thickness=5)
                 last_send_time = current_time
                 disp.show(img)
                 continue
             else:
                 red_stop_triggered = False
+                red_push_count = 0
         else:
             red_stop_triggered = False
+            red_push_count = 0
 
         if state == "ALIGN_BACKUP":
             if align_push_count < RADAR_ALIGN_PUSH_FRAMES:
@@ -210,6 +241,28 @@ while 1:
                 send_talign_done()
                 state = "TRACKING"
                 align_push_count = 0
+
+        elif state == "RADAR_RETRACK":
+            if best_vertical:
+                pos_err = best_vertical.x2() - 160
+                theta_err = best_vertical.theta() - 180 if best_vertical.theta() > 90 else best_vertical.theta()
+                vx = pos_err * KP_POS
+                vy = 20.0
+                w = theta_err * KP_ROT
+                send_cmd(vx, vy, w, "Radar_Retrack")
+
+                if abs(pos_err) <= RADAR_RETRACK_X_DEADBAND and abs(theta_err) <= RADAR_RETRACK_ANGLE_DEADBAND:
+                    radar_retrack_align_count += 1
+                else:
+                    radar_retrack_align_count = 0
+
+                if radar_retrack_align_count >= RADAR_RETRACK_STABLE_FRAMES:
+                    send_line_aligned()
+                    state = "TRACKING"
+                    radar_retrack_align_count = 0
+            else:
+                radar_retrack_align_count = 0
+                send_cmd(0, -10, 0, "Radar_Retrack_Lost")
 
         elif state == "TRACKING":
             if best_vertical:
