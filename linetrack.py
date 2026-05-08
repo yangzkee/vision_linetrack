@@ -23,7 +23,9 @@ TURN_W = 70      # 基础转弯角速度
 PIVOT_RECOVERY_CONFIRM_FRAMES = 4  # 疑似找到主线后，连续确认 4 帧再退出旋转
 ALIGN_START_CMD = 0xA1
 ALIGN_STOP_CMD = 0xA2
+FIFTH_PIVOT_HOLD_CMD = 0xB1
 RADAR_ALIGN_PUSH_FRAMES = 30
+FIFTH_PIVOT_MIN_PULSES = 3
 
 # --- 色块检测参数 ---
 # 获取黑色线的阈值 (参考 findblob.py)
@@ -41,6 +43,8 @@ turn_direction = 1    # 1为右转, -1为左转
 global_corner_count = 0 # 与STM32同步的过弯计数器
 red_stop_triggered = False # 用于控制红牌停车时，只发送一次 LORA 时间脉冲
 align_push_count = 0
+fifth_pivot_hold = False
+fifth_pivot_pulse_count = 0
 
 cam = camera.Camera(320, 240)
 disp = display.Display()
@@ -83,6 +87,12 @@ while 1:
             pivot_recovery_count = 0
             align_push_count = 0
             print(">>> ALIGN_STOP received, pushing forward before radar")
+        if FIFTH_PIVOT_HOLD_CMD in rx_data:
+            state = "PIVOTING"
+            fifth_pivot_hold = True
+            fifth_pivot_pulse_count = 1
+            pivot_recovery_count = 0
+            print(">>> FIFTH_PIVOT_HOLD received, ignoring line until pulse 3")
         if 0x77 in rx_data or b'\x77' in rx_data:
             for _ in range(3):
                 serial0.write_str("TIME:" + get_beijing_time() + "\n")
@@ -279,25 +289,38 @@ while 1:
                     global_corner_count += 1
 
         elif state == "PIVOTING":
-            if best_vertical:
-                pivot_recovery_count += 1
-                if pivot_recovery_count >= PIVOT_RECOVERY_CONFIRM_FRAMES:
-                    state = "TRACKING"
-                    pivot_recovery_count = 0
-                    send_cmd(0, 0, 0, "Recovered")
-                else:
-                    send_cmd(0, 0, 0, "Recover_Check")
-            else:
+            if fifth_pivot_hold and fifth_pivot_pulse_count < FIFTH_PIVOT_MIN_PULSES:
                 pivot_recovery_count = 0
-                # 间歇性旋转逻辑：旋一次，停 0.5 秒给视觉识别
-                if current_time - pivot_wait_time >= 500: # 500ms 等待期满
-                    # 根据检测到的方向进行旋转
-                    send_cmd(0, 0, TURN_W * turn_direction, "Rot_Pulse")
-                    pivot_wait_time = current_time # 记录旋转动作的时间，开始计时
+                if current_time - pivot_wait_time >= 500:
+                    send_cmd(0, 0, TURN_W * turn_direction, "Fifth_Force_Rot")
+                    pivot_wait_time = current_time
+                    fifth_pivot_pulse_count += 1
                 else:
-                    # 在等待 0.5 秒期间发送停止，让图像稳定
-                    send_cmd(0, 0, 0, "Waiting")
+                    send_cmd(0, 0, 0, "Fifth_Hold")
+            else:
+                if fifth_pivot_hold:
+                    fifth_pivot_hold = False
+                    pivot_recovery_count = 0
+                    print(">>> Fifth pivot pulse 3 reached, line recovery enabled")
 
+                if best_vertical:
+                    pivot_recovery_count += 1
+                    if pivot_recovery_count >= PIVOT_RECOVERY_CONFIRM_FRAMES:
+                        state = "TRACKING"
+                        pivot_recovery_count = 0
+                        send_cmd(0, 0, 0, "Recovered")
+                    else:
+                        send_cmd(0, 0, 0, "Recover_Check")
+                else:
+                    pivot_recovery_count = 0
+                    # 间歇性旋转逻辑：旋一次，停 0.5 秒给视觉识别
+                    if current_time - pivot_wait_time >= 500: # 500ms 等待期满
+                        # 根据检测到的方向进行旋转
+                        send_cmd(0, 0, TURN_W * turn_direction, "Rot_Pulse")
+                        pivot_wait_time = current_time # 记录旋转动作的时间，开始计时
+                    else:
+                        # 在等待 0.5 秒期间发送停止，让图像稳定
+                        send_cmd(0, 0, 0, "Waiting")
         last_send_time = current_time
 
     disp.show(img)

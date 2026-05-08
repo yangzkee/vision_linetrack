@@ -167,6 +167,7 @@ uint32_t radar_align_last_cmd_ms = 0;
 #define RADAR_ALIGN_CMD_W_DEADBAND_RAW 250
 #define VISION_ALIGN_START_CMD 0xA1
 #define VISION_ALIGN_STOP_CMD 0xA2
+#define VISION_FIFTH_PIVOT_HOLD_CMD 0xB1
 /* USER CODE END PV */
 
 /* Private function prototypes -----------------------------------------------*/
@@ -531,6 +532,10 @@ int main(void)
                 Dcar_SendRot(0.0f, 0.0f, angle, 20.0f);
                 move_seq_state = SEQ_SPECIAL3_TURN_RIGHT;
                 motion_done = 0;
+              }
+
+              if (corner_count == 5) {
+                SendVisionModeCmd(VISION_FIFTH_PIVOT_HOLD_CMD);
               }
 
               if (corner_count == 6) {
