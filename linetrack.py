@@ -21,6 +21,9 @@ last_send_time = 0
 SEND_INTERVAL = 50  
 TURN_W = 70      # 基础转弯角速度
 PIVOT_RECOVERY_CONFIRM_FRAMES = 4  # 疑似找到主线后，连续确认 4 帧再退出旋转
+ALIGN_START_CMD = 0xA1
+ALIGN_STOP_CMD = 0xA2
+RADAR_ALIGN_PUSH_FRAMES = 30
 
 # --- 色块检测参数 ---
 # 获取黑色线的阈值 (参考 findblob.py)
@@ -37,6 +40,7 @@ pivot_recovery_count = 0  # 记录 PIVOTING 中疑似找到主线后的连续确
 turn_direction = 1    # 1为右转, -1为左转
 global_corner_count = 0 # 与STM32同步的过弯计数器
 red_stop_triggered = False # 用于控制红牌停车时，只发送一次 LORA 时间脉冲
+align_push_count = 0
 
 cam = camera.Camera(320, 240)
 disp = display.Display()
@@ -47,10 +51,38 @@ def send_cmd(vx, vy, w, label="sent"):
     serial0.write_str(cmd_str)
     print("{}({}): {}".format(label, state, cmd_str.strip()))
 
+def send_talign(x_err, angle_err):
+    cmd_str = "TALIGN:X:{} A:{}\r\n".format(int(x_err), int(angle_err * 100))
+    serial0.write_str(cmd_str)
+    print("TALIGN({}): {}".format(state, cmd_str.strip()))
+
+def send_talign_lost():
+    serial0.write_str("TALIGN:LOST\r\n")
+    print("TALIGN({}): LOST".format(state))
+
+def send_talign_done():
+    serial0.write_str("TALIGN:DONE\r\n")
+    print("TALIGN({}): DONE".format(state))
+
 while 1:
-    # --- 响应单片机的时间请求 ---
+    # --- 响应单片机的请求 ---
     rx_data = serial0.read()
     if rx_data:
+        if ALIGN_START_CMD in rx_data:
+            state = "ALIGN_BACKUP"
+            corner_push_count = 0
+            recovery_count = 0
+            pivot_recovery_count = 0
+            align_push_count = 0
+            red_stop_triggered = False
+            print(">>> ALIGN_START received, backing up before TALIGN")
+        if ALIGN_STOP_CMD in rx_data:
+            state = "ALIGN_FORWARD"
+            corner_push_count = 0
+            recovery_count = 0
+            pivot_recovery_count = 0
+            align_push_count = 0
+            print(">>> ALIGN_STOP received, pushing forward before radar")
         if 0x77 in rx_data or b'\x77' in rx_data:
             for _ in range(3):
                 serial0.write_str("TIME:" + get_beijing_time() + "\n")
@@ -76,7 +108,7 @@ while 1:
         if target_blob.w() > 140: 
             has_horizontal = True
 
-    if global_corner_count >= 6:
+    if state == "TALIGN" or global_corner_count >= 6:
         # 进入避障流程之后，一直使用放宽模式，不用再收紧
         lines = img.find_lines(threshold=600, theta_margin=40, rho_margin=30, x_stride=1)
     else:
@@ -143,7 +175,33 @@ while 1:
         else:
             red_stop_triggered = False
 
-        if state == "TRACKING":
+        if state == "ALIGN_BACKUP":
+            if align_push_count < RADAR_ALIGN_PUSH_FRAMES:
+                send_cmd(0, -20, 0, "Align_Backup")
+                align_push_count += 1
+            else:
+                state = "TALIGN"
+                align_push_count = 0
+                send_cmd(0, 0, 0, "Align_Backup_Done")
+
+        elif state == "TALIGN":
+            if best_vertical:
+                x_err = ((best_vertical.x1() + best_vertical.x2()) // 2) - 160
+                theta_err = best_vertical.theta() - 180 if best_vertical.theta() > 90 else best_vertical.theta()
+                send_talign(x_err, theta_err)
+            else:
+                send_talign_lost()
+
+        elif state == "ALIGN_FORWARD":
+            if align_push_count < RADAR_ALIGN_PUSH_FRAMES:
+                send_cmd(0, 20, 0, "Align_Forward")
+                align_push_count += 1
+            else:
+                send_talign_done()
+                state = "TRACKING"
+                align_push_count = 0
+
+        elif state == "TRACKING":
             if best_vertical:
                 pos_err = best_vertical.x2() - 160
                 theta_err = best_vertical.theta() - 180 if best_vertical.theta() > 90 else best_vertical.theta()

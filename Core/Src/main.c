@@ -102,6 +102,11 @@ typedef enum {
   SEQ_SPECIAL3_ARC,
   SEQ_SPECIAL3_TURN_LEFT2,
   /* 第6个弯道相关的状态 */
+  SEQ_SPECIAL6_ALIGN_BACKUP,
+  SEQ_SPECIAL6_ALIGN_ANGLE,
+  SEQ_SPECIAL6_ALIGN_CENTER,
+  SEQ_SPECIAL6_ALIGN_SETTLE,
+  SEQ_SPECIAL6_FORWARD_PUSH,
   SEQ_SPECIAL6_SCANNING,
   SEQ_SPECIAL6_ROUTE_A_STEP1,
   SEQ_SPECIAL6_ROUTE_A_STEP2,
@@ -128,6 +133,11 @@ uint32_t pending_lora_time_ms = 0;
 
 uint8_t speed_limit_active = 0; // 第四个路口后激活限速保护
 
+uint8_t radar_align_stable_count = 0;
+uint32_t radar_align_start_ms = 0;
+uint32_t radar_align_settle_start_ms = 0;
+uint32_t radar_align_last_cmd_ms = 0;
+
 #define VISION_CMD_SCALE 100.0f
 #define CHASSIS_MAX_LINEAR_SPEED 40.0f
 #define CHASSIS_MAX_ANGULAR_SPEED 40.0f
@@ -135,6 +145,28 @@ uint8_t speed_limit_active = 0; // 第四个路口后激活限速保护
 #define BLIND_TURN_RELEASE_VY_MIN_RAW 1500
 #define BLIND_TURN_RELEASE_W_MAX_RAW 2500
 #define BLIND_TURN_RELEASE_FRAMES 6
+
+#define RADAR_ALIGN_STABLE_FRAMES 8
+#define RADAR_ALIGN_TIMEOUT_MS 3000
+#define RADAR_ALIGN_FORWARD_TIMEOUT_MS 2500
+#define RADAR_ALIGN_SETTLE_MS 250
+#define RADAR_ALIGN_CMD_LOST_MS 150
+
+/* TALIGN uses X in pixels and A in centi-degrees. */
+#define RADAR_ALIGN_X_DEADBAND_PX 6
+#define RADAR_ALIGN_ANGLE_DEADBAND_CD 50
+#define RADAR_ALIGN_X_KP 0.25f
+#define RADAR_ALIGN_ANGLE_KP 0.50f
+#define RADAR_ALIGN_MAX_VX 4.0f
+#define RADAR_ALIGN_MAX_W 4.0f
+#define RADAR_ALIGN_MIN_VX 1.5f
+#define RADAR_ALIGN_MIN_W 0.8f
+
+/* Fallback when Maix still sends normal Vx/Vy/W line-follow commands. */
+#define RADAR_ALIGN_CMD_X_DEADBAND_RAW 450
+#define RADAR_ALIGN_CMD_W_DEADBAND_RAW 250
+#define VISION_ALIGN_START_CMD 0xA1
+#define VISION_ALIGN_STOP_CMD 0xA2
 /* USER CODE END PV */
 
 /* Private function prototypes -----------------------------------------------*/
@@ -145,6 +177,192 @@ void SystemClock_Config(void);
 
 /* Private user code ---------------------------------------------------------*/
 /* USER CODE BEGIN 0 */
+static float clamp_float(float value, float min_value, float max_value) {
+  if (value < min_value) {
+    return min_value;
+  }
+  if (value > max_value) {
+    return max_value;
+  }
+  return value;
+}
+
+static float apply_min_output(float value, float min_abs) {
+  if (value > 0.0f && value < min_abs) {
+    return min_abs;
+  }
+  if (value < 0.0f && value > -min_abs) {
+    return -min_abs;
+  }
+  return value;
+}
+
+static uint8_t IsRadarAlignState(void) {
+  return move_seq_state == SEQ_SPECIAL6_ALIGN_ANGLE ||
+         move_seq_state == SEQ_SPECIAL6_ALIGN_CENTER ||
+         move_seq_state == SEQ_SPECIAL6_ALIGN_SETTLE;
+}
+
+static float scale_vision_linear(int value) {
+  float value_in = value / VISION_CMD_SCALE;
+  return (value_in / 100.0f) * CHASSIS_MAX_LINEAR_SPEED;
+}
+
+static float scale_vision_angular(int value) {
+  float value_in = value / VISION_CMD_SCALE;
+  return (value_in / 100.0f) * CHASSIS_MAX_ANGULAR_SPEED;
+}
+
+static void SendVisionModeCmd(uint8_t cmd) {
+  for (uint8_t i = 0; i < 3; i++) {
+    HAL_UART_Transmit(&huart2, &cmd, 1, 10);
+    HAL_Delay(10);
+  }
+}
+
+static void RadarAlign_Start(void) {
+  radar_align_stable_count = 0;
+  radar_align_start_ms = HAL_GetTick();
+  radar_align_settle_start_ms = 0;
+  radar_align_last_cmd_ms = radar_align_start_ms;
+  Dcar_SendVel(0, 0, 0);
+  SendVisionModeCmd(VISION_ALIGN_START_CMD);
+  move_seq_state = SEQ_SPECIAL6_ALIGN_BACKUP;
+}
+
+static void RadarAlign_StartScan(void) {
+  Dcar_SendVel(0, 0, 0);
+  Radar_StartScan();
+  move_seq_state = SEQ_SPECIAL6_SCANNING;
+}
+
+static void RadarAlign_BeginForwardPush(void) {
+  radar_align_stable_count = 0;
+  radar_align_start_ms = HAL_GetTick();
+  radar_align_last_cmd_ms = radar_align_start_ms;
+  Dcar_SendVel(0, 0, 0);
+  SendVisionModeCmd(VISION_ALIGN_STOP_CMD);
+  move_seq_state = SEQ_SPECIAL6_FORWARD_PUSH;
+}
+
+static void RadarAlign_UpdateFromTAlign(int x_err_px, int angle_err_cd) {
+  uint32_t now = HAL_GetTick();
+  radar_align_last_cmd_ms = now;
+
+  if (move_seq_state == SEQ_SPECIAL6_ALIGN_BACKUP) {
+    radar_align_stable_count = 0;
+    radar_align_start_ms = now;
+    move_seq_state = SEQ_SPECIAL6_ALIGN_ANGLE;
+  }
+
+  if (move_seq_state == SEQ_SPECIAL6_ALIGN_ANGLE) {
+    if (abs(angle_err_cd) <= RADAR_ALIGN_ANGLE_DEADBAND_CD) {
+      Dcar_SendVel(0, 0, 0);
+      if (++radar_align_stable_count >= RADAR_ALIGN_STABLE_FRAMES) {
+        radar_align_stable_count = 0;
+        move_seq_state = SEQ_SPECIAL6_ALIGN_CENTER;
+      }
+    } else {
+      float angle_deg = angle_err_cd / 100.0f;
+      float w_cmd = clamp_float(angle_deg * RADAR_ALIGN_ANGLE_KP,
+                                -RADAR_ALIGN_MAX_W, RADAR_ALIGN_MAX_W);
+      w_cmd = apply_min_output(w_cmd, RADAR_ALIGN_MIN_W);
+      radar_align_stable_count = 0;
+      Dcar_SendVel(0, 0, w_cmd);
+    }
+  } else if (move_seq_state == SEQ_SPECIAL6_ALIGN_CENTER) {
+    if (abs(x_err_px) <= RADAR_ALIGN_X_DEADBAND_PX) {
+      Dcar_SendVel(0, 0, 0);
+      if (++radar_align_stable_count >= RADAR_ALIGN_STABLE_FRAMES) {
+        radar_align_stable_count = 0;
+        radar_align_settle_start_ms = now;
+        move_seq_state = SEQ_SPECIAL6_ALIGN_SETTLE;
+      }
+    } else {
+      float vx_cmd = clamp_float(x_err_px * RADAR_ALIGN_X_KP,
+                                 -RADAR_ALIGN_MAX_VX, RADAR_ALIGN_MAX_VX);
+      vx_cmd = apply_min_output(vx_cmd, RADAR_ALIGN_MIN_VX);
+      radar_align_stable_count = 0;
+      Dcar_SendVel(vx_cmd, 0, 0);
+    }
+  }
+}
+
+static void RadarAlign_UpdateFromVisionCmd(int vx_int, int w_int) {
+  uint32_t now = HAL_GetTick();
+  radar_align_last_cmd_ms = now;
+
+  if (move_seq_state == SEQ_SPECIAL6_ALIGN_ANGLE) {
+    if (abs(w_int) <= RADAR_ALIGN_CMD_W_DEADBAND_RAW) {
+      Dcar_SendVel(0, 0, 0);
+      if (++radar_align_stable_count >= RADAR_ALIGN_STABLE_FRAMES) {
+        radar_align_stable_count = 0;
+        move_seq_state = SEQ_SPECIAL6_ALIGN_CENTER;
+      }
+    } else {
+      float w_percent = w_int / VISION_CMD_SCALE;
+      float w_cmd = clamp_float((w_percent / 100.0f) * CHASSIS_MAX_ANGULAR_SPEED,
+                                -RADAR_ALIGN_MAX_W, RADAR_ALIGN_MAX_W);
+      w_cmd = apply_min_output(w_cmd, RADAR_ALIGN_MIN_W);
+      radar_align_stable_count = 0;
+      Dcar_SendVel(0, 0, w_cmd);
+    }
+  } else if (move_seq_state == SEQ_SPECIAL6_ALIGN_CENTER) {
+    if (abs(vx_int) <= RADAR_ALIGN_CMD_X_DEADBAND_RAW) {
+      Dcar_SendVel(0, 0, 0);
+      if (++radar_align_stable_count >= RADAR_ALIGN_STABLE_FRAMES) {
+        radar_align_stable_count = 0;
+        radar_align_settle_start_ms = now;
+        move_seq_state = SEQ_SPECIAL6_ALIGN_SETTLE;
+      }
+    } else {
+      float vx_percent = vx_int / VISION_CMD_SCALE;
+      float vx_cmd = clamp_float((vx_percent / 100.0f) * CHASSIS_MAX_LINEAR_SPEED,
+                                 -RADAR_ALIGN_MAX_VX, RADAR_ALIGN_MAX_VX);
+      vx_cmd = apply_min_output(vx_cmd, RADAR_ALIGN_MIN_VX);
+      radar_align_stable_count = 0;
+      Dcar_SendVel(vx_cmd, 0, 0);
+    }
+  }
+}
+
+static void RadarAlign_UpdateTick(void) {
+  if (!IsRadarAlignState() && move_seq_state != SEQ_SPECIAL6_ALIGN_BACKUP &&
+      move_seq_state != SEQ_SPECIAL6_FORWARD_PUSH) {
+    return;
+  }
+
+  uint32_t now = HAL_GetTick();
+  if (move_seq_state == SEQ_SPECIAL6_FORWARD_PUSH &&
+      now - radar_align_start_ms >= RADAR_ALIGN_FORWARD_TIMEOUT_MS) {
+    RadarAlign_StartScan();
+    return;
+  }
+
+  if (now - radar_align_start_ms >= RADAR_ALIGN_TIMEOUT_MS) {
+    if (move_seq_state == SEQ_SPECIAL6_ALIGN_BACKUP) {
+      radar_align_start_ms = now;
+      radar_align_last_cmd_ms = now;
+      move_seq_state = SEQ_SPECIAL6_ALIGN_ANGLE;
+    } else {
+      RadarAlign_BeginForwardPush();
+    }
+    return;
+  }
+
+  if (move_seq_state == SEQ_SPECIAL6_ALIGN_SETTLE) {
+    Dcar_SendVel(0, 0, 0);
+    if (now - radar_align_settle_start_ms >= RADAR_ALIGN_SETTLE_MS) {
+      RadarAlign_BeginForwardPush();
+    }
+    return;
+  }
+
+  if (now - radar_align_last_cmd_ms >= RADAR_ALIGN_CMD_LOST_MS) {
+    Dcar_SendVel(0, 0, 0);
+    radar_align_last_cmd_ms = now;
+  }
+}
 
 /* USER CODE END 0 */
 
@@ -201,6 +419,7 @@ int main(void)
 
     /* USER CODE BEGIN 3 */
     Radar_UpdateObstacleScan();
+    RadarAlign_UpdateTick();
 
     if ((Radar_GetScanState() == RADAR_SCAN_IDLE ||
          Radar_GetScanState() == RADAR_SCAN_DONE) &&
@@ -222,6 +441,55 @@ int main(void)
           extern UART_HandleTypeDef huart4;
           HAL_UART_Transmit(&huart4, (uint8_t*)lora_msg, strlen(lora_msg), 100);
           pending_lora_type = 0;
+        }
+      } else if (move_seq_state == SEQ_SPECIAL6_ALIGN_BACKUP ||
+                 move_seq_state == SEQ_SPECIAL6_FORWARD_PUSH) {
+        int align_x, align_angle;
+        int vx_int, vy_int, w_int;
+
+        if (move_seq_state == SEQ_SPECIAL6_FORWARD_PUSH &&
+            strncmp((char *)uart2_rx_buf, "TALIGN:DONE", 11) == 0) {
+          RadarAlign_StartScan();
+        } else if (sscanf((char *)uart2_rx_buf, "TALIGN:X:%d A:%d", &align_x,
+                          &align_angle) == 2) {
+          RadarAlign_UpdateFromTAlign(align_x, align_angle);
+        } else if (sscanf((char *)uart2_rx_buf, "Vx:%d Vy:%d W:%d", &vx_int,
+                          &vy_int, &w_int) == 3) {
+          if (vx_int == 0 && vy_int == 0 && w_int == 9999) {
+            pending_lora_type = 2;
+            pending_lora_time_ms = HAL_GetTick();
+
+            uint8_t req[1] = {0x77};
+            HAL_UART_Transmit(&huart2, req, 1, 10);
+            Dcar_SendVel(0, 0, 0);
+          } else {
+            radar_align_last_cmd_ms = HAL_GetTick();
+            Dcar_SendVel(scale_vision_linear(vx_int), scale_vision_linear(vy_int),
+                         scale_vision_angular(w_int));
+          }
+        } else if (strncmp((char *)uart2_rx_buf, "TALIGN:LOST", 11) == 0) {
+          Dcar_SendVel(0, 0, 0);
+        }
+      } else if (IsRadarAlignState()) {
+        int align_x, align_angle;
+        int vx_int, vy_int, w_int;
+
+        if (sscanf((char *)uart2_rx_buf, "TALIGN:X:%d A:%d", &align_x,
+                   &align_angle) == 2) {
+          RadarAlign_UpdateFromTAlign(align_x, align_angle);
+        } else if (sscanf((char *)uart2_rx_buf, "Vx:%d Vy:%d W:%d", &vx_int,
+                          &vy_int, &w_int) == 3) {
+          if (vx_int == 0 && vy_int == 0 && w_int == 9999) {
+            pending_lora_type = 2;
+            pending_lora_time_ms = HAL_GetTick();
+
+            uint8_t req[1] = {0x77};
+            HAL_UART_Transmit(&huart2, req, 1, 10);
+            Dcar_SendVel(0, 0, 0);
+          } else if (!(vx_int == 0 && vy_int == 0 &&
+                       (w_int == 7000 || w_int == -7000))) {
+            RadarAlign_UpdateFromVisionCmd(vx_int, w_int);
+          }
         }
       } else if (move_seq_state == SEQ_IDLE || move_seq_state == SEQ_DONE) {
         int vx_int, vy_int, w_int;
@@ -266,8 +534,7 @@ int main(void)
               }
 
               if (corner_count == 6) {
-                Radar_StartScan();
-                move_seq_state = SEQ_SPECIAL6_SCANNING;
+                RadarAlign_Start();
               }
             }
           } else if (vx_int == 0 && vy_int == 0 && w_int == 9999) {
