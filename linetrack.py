@@ -46,6 +46,8 @@ recovery_count = 0    # 记录从 PRE_CORNER 回到 TRACKING 的连续帧数（�
 pivot_wait_time = 0   #记录旋转后的等待时间
 pivot_recovery_count = 0  # 记录 PIVOTING 中疑似找到主线后的连续确认帧数
 turn_direction = 1    # 1为右转, -1为左转
+first_turn_direction = 0 # 记录第一个拐角方向，迷宫后直角弯强制沿同方向找线
+post_maze_force_turn = False
 global_corner_count = 0 # 与STM32同步的过弯计数器
 red_stop_triggered = False # 用于控制红牌停车时，只发送一次 LORA 时间脉冲
 red_push_count = 0
@@ -258,6 +260,7 @@ while 1:
 
                 if radar_retrack_align_count >= RADAR_RETRACK_STABLE_FRAMES:
                     send_line_aligned()
+                    post_maze_force_turn = True
                     state = "TRACKING"
                     radar_retrack_align_count = 0
             else:
@@ -282,13 +285,25 @@ while 1:
                 send_cmd(vx, vy, w)
                 
                 if has_horizontal:
-                    # 使用 blob 中心判断拐角方向
+                    # 第一个拐角确定地图方向；迷宫后直角弯沿同方向找线。
                     if b_center_x < 160:
-                        turn_direction = -1
-                        print(">>> Detected Left Turn (blob_x:{})".format(b_center_x))
+                        detected_direction = -1
                     else:
-                        turn_direction = 1
-                        print(">>> Detected Right Turn (blob_x:{})".format(b_center_x))
+                        detected_direction = 1
+
+                    if first_turn_direction == 0:
+                        first_turn_direction = detected_direction
+                        print(">>> First turn locked: {} (blob_x:{})".format(
+                            "Left" if first_turn_direction < 0 else "Right", b_center_x))
+
+                    if post_maze_force_turn and first_turn_direction != 0:
+                        turn_direction = first_turn_direction
+                        print(">>> Post-maze forced turn: {}".format(
+                            "Left" if turn_direction < 0 else "Right"))
+                    else:
+                        turn_direction = detected_direction
+                        print(">>> Detected {} Turn (blob_x:{})".format(
+                            "Left" if turn_direction < 0 else "Right", b_center_x))
                     
                     state = "PRE_CORNER"
                     corner_push_count = 0
