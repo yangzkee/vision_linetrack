@@ -71,8 +71,10 @@ corner_detection_block_until = -1 # 暂时禁止拐角识别，只允许正常�
 red_push_frames_remaining = 0     # 红色停车后继续前冲的剩余帧数
 red_trigger_latched = False       # 红色触发锁，避免同一片红色反复触发
 red_final_stop_active = False     # 红色盲冲完成后的最终静止锁
+red_lora_sent = False             # 红色终点 LoRa 事件只上报一次
 is_between_corner_and_maze = False # 标记：是否处于“第一个拐角之后、进入第一个迷宫之前”
 is_first_zone = True               # 新增：标记是否处于“最开始的第一段直线路段” (对应 111 工程逻辑)
+loose_exit_lora_sent = False       # 第一个宽松巡线段结束后 LoRa 事件只上报一次
 
 cam = camera.Camera(320, 240)
 disp = display.Display()
@@ -82,6 +84,10 @@ def send_cmd(vx, vy, w, label="sent"):
     cmd_str = "Vx:{} Vy:{} W:{}\r\n".format(int(vx*100), int(vy*100), int(w*100))
     serial0.write_str(cmd_str)
     print("{}({}): {}".format(label, state, cmd_str.strip()))
+
+def send_lora_event(label):
+    serial0.write(bytes([0xA5] * 10))
+    print("LORA_EVENT({}): {}".format(state, label))
 
 while 1:
     img = cam.read()
@@ -269,6 +275,9 @@ while 1:
             disp.show(img)
             continue
         if red_visible and not red_trigger_latched:
+            if not red_lora_sent:
+                send_lora_event("RED_VISIBLE")
+                red_lora_sent = True
             send_cmd(0, 0, 0, "RED_STOP")
             img.draw_string(10, 80, "EMERGENCY STOP: RED!", color=image.COLOR_RED, scale=2.0)
             img.draw_rect(0, 0, 320, 240, color=image.COLOR_RED, thickness=5)
@@ -317,6 +326,9 @@ while 1:
                         is_between_corner_and_maze = False
                         loose_exit_straight_frames = 0
                         straight_frames = 0
+                        if not loose_exit_lora_sent:
+                            send_lora_event("LOOSE_EXIT")
+                            loose_exit_lora_sent = True
                         print(">>> Exit loose mode: stable centered straight line detected")
                 
                 # 默认巡线速度 (根据用户要求：迷宫外直道提速 5 帧确认机制)

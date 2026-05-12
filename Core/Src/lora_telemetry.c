@@ -129,9 +129,9 @@ HAL_StatusTypeDef LoraTelemetry_BuildTelemetryMessageAtTick(char *buffer,
   minutes = (total_seconds % 3600U) / 60U;
   seconds = total_seconds % 60U;
 
-  written = snprintf(buffer, buffer_size, "BJTIME:%s,RUNTIME:%02lu:%02lu:%02lu\r\n",
-                     s_beijing_time, (unsigned long)hours, (unsigned long)minutes,
-                     (unsigned long)seconds);
+  written = snprintf(buffer, buffer_size, "%02lu:%02lu:%02lu %s\r\n",
+                     (unsigned long)hours, (unsigned long)minutes,
+                     (unsigned long)seconds, s_beijing_time);
   if ((written < 0) || ((size_t)written >= buffer_size)) {
     return HAL_ERROR;
   }

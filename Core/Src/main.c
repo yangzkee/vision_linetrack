@@ -85,6 +85,10 @@ volatile uint8_t final_arc_left_count = 0;
 volatile uint8_t final_arc_requested = 0;
 volatile uint8_t final_arc_direction = 0; // 1: right, 2: left
 uint32_t final_arc_step_start_tick = 0;
+volatile uint8_t lora_event_count = 0;
+volatile uint8_t lora_event_requested = 0;
+uint8_t pending_lora_event = 0;
+uint32_t pending_lora_event_tick_ms = 0;
 
 /* Control States */
 typedef enum { ODOM_IDLE, ODOM_REQUESTED, ODOM_DONE } OdomTaskState_t;
@@ -190,6 +194,16 @@ int main(void)
     /* 执行雷达扫描状态轮询 (内部带IDLE速退) */
     Radar_UpdateObstacleScan();
 
+    if (lora_event_requested) {
+      lora_event_requested = 0;
+      if (!LoraTelemetry_HasDepartureStarted()) {
+        LoraTelemetry_SetDepartureStartTick(HAL_GetTick());
+      }
+      pending_lora_event = 1;
+      pending_lora_event_tick_ms = HAL_GetTick();
+      LoraTelemetry_RequestBeijingTime(&huart2, 3);
+    }
+
     /* 始终解析并执行来自摄像头的指令 (屏蔽单片机状态机) */
     if (uart2_line_complete) {
       int vx_int, vy_int, w_int;
@@ -219,7 +233,11 @@ int main(void)
       }
 
       if (strncmp((char *)uart2_rx_buf, "TIME:", 5) == 0) {
-        LoraTelemetry_UpdateBeijingTimeFromLine((char *)uart2_rx_buf);
+        if (LoraTelemetry_UpdateBeijingTimeFromLine((char *)uart2_rx_buf) &&
+            pending_lora_event) {
+          LoraTelemetry_SendTelemetryAtTick(pending_lora_event_tick_ms);
+          pending_lora_event = 0;
+        }
       }
 
       uart2_line_complete = 0;
@@ -422,6 +440,7 @@ void SystemClock_Config(void)
 void HAL_UART_RxCpltCallback(UART_HandleTypeDef *huart) {
   if (huart->Instance == USART2) {
     if (uart2_rx_byte == 0x55) {
+      lora_event_count = 0;
       final_arc_right_count = 0;
       final_arc_left_count = 0;
       radar_trigger_count++;
@@ -430,6 +449,7 @@ void HAL_UART_RxCpltCallback(UART_HandleTypeDef *huart) {
         radar_trigger_count = 0;
       }
     } else if (uart2_rx_byte == 0x66) {
+      lora_event_count = 0;
       final_arc_right_count = 0;
       final_arc_left_count = 0;
       /* 识别进入迷宫的脉冲信号 */
@@ -439,6 +459,7 @@ void HAL_UART_RxCpltCallback(UART_HandleTypeDef *huart) {
         maze_enter_count = 0;
       }
     } else if (uart2_rx_byte == 0x88) {
+      lora_event_count = 0;
       radar_trigger_count = 0;
       final_arc_right_count++;
       final_arc_left_count = 0;
@@ -448,6 +469,7 @@ void HAL_UART_RxCpltCallback(UART_HandleTypeDef *huart) {
         final_arc_right_count = 0;
       }
     } else if (uart2_rx_byte == 0x44) {
+      lora_event_count = 0;
       radar_trigger_count = 0;
       final_arc_left_count++;
       final_arc_right_count = 0;
@@ -456,10 +478,20 @@ void HAL_UART_RxCpltCallback(UART_HandleTypeDef *huart) {
         final_arc_direction = 2;
         final_arc_left_count = 0;
       }
+    } else if (uart2_rx_byte == 0xA5) {
+      radar_trigger_count = 0;
+      final_arc_right_count = 0;
+      final_arc_left_count = 0;
+      lora_event_count++;
+      if (lora_event_count >= 5) {
+        lora_event_requested = 1;
+        lora_event_count = 0;
+      }
     } else {
       radar_trigger_count = 0; // 若中间穿插了其他字符，重置计数
       final_arc_right_count = 0;
       final_arc_left_count = 0;
+      lora_event_count = 0;
       if (uart2_rx_byte == '\n' || uart2_rx_byte == '\r') {
         if (uart2_rx_idx > 0) {
           uart2_rx_buf[uart2_rx_idx] = '\0';
