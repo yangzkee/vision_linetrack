@@ -1,11 +1,13 @@
 # Build outputs
-build/
+build/*
+!build/eg2.linetrack.hex
 *.o
 *.d
 *.lst
 *.map
 *.elf
 *.hex
+!build/eg2.linetrack.hex
 *.bin
 
 # Keil outputs
