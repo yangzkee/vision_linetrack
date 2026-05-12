@@ -14,12 +14,12 @@
 
 ## Build system updates done
 - `Makefile`: added `dcar_ctrl.c` and `radar_obstacle.c`
-- `MDK-ARM/tdps_test.uvprojx`: added `dcar_ctrl.c` and `radar_obstacle.c`
-- `tdps_test.ioc`: synchronized USART baud settings with current code
+- `MDK-ARM/example_Linetrack.uvprojx`: added `dcar_ctrl.c` and `radar_obstacle.c`
+- `example_Linetrack.ioc`: synchronized USART baud settings with current code
 
 ## Manual checks you still need to do
 1. Confirm physical wiring matches the UART mapping above.
 2. Confirm all external modules are 3.3V TTL UART (not RS232 level).
 3. If your board uses different UART pins/peripherals, remap in CubeMX and regenerate, then adjust callback instance checks in `main.c` accordingly.
 4. If you regenerate code in CubeMX, re-check `USART1` baud is still `460800`.
-5. In Windows Keil, open `MDK-ARM/tdps_test.uvprojx`, rebuild, and verify no local include path changes are needed.
+5. In Windows Keil, open `MDK-ARM/example_Linetrack.uvprojx`, rebuild, and verify no local include path changes are needed.

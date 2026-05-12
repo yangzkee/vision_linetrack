@@ -7,4 +7,4 @@ GCC_BIN_PATH="/Applications/ArmGNUToolchain/15.2.rel1/arm-none-eabi/bin"
 export PATH="/opt/homebrew/bin:$PATH"
 
 make GCC_PATH="$GCC_BIN_PATH" -j8
-st-flash --reset write build/tdps_test.bin 0x08000000
+st-flash --reset write build/example_Linetrack.bin 0x08000000
