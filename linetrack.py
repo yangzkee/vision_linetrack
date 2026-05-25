@@ -26,12 +26,16 @@ ALIGN_STOP_CMD = 0xA2
 FIFTH_PIVOT_HOLD_CMD = 0xB1
 RADAR_RETRACK_CMD = 0xC1
 LINE_ALIGNED_CMD = 0xC2
+OBSTACLE_SCAN_CMD = 0xC3
+OBSTACLE_LEFT_CMD = 0xC4
+OBSTACLE_RIGHT_CMD = 0xC5
 RADAR_ALIGN_PUSH_FRAMES = 30
 FIFTH_PIVOT_MIN_PULSES = 3
 RADAR_RETRACK_STABLE_FRAMES = 5
 RADAR_RETRACK_X_DEADBAND = 10
 RADAR_RETRACK_ANGLE_DEADBAND = 5
 RED_PUSH_FRAMES = 30
+OBSTACLE_RESULT_DISPLAY_MS = 1000
 
 # --- 色块检测参数 ---
 # 获取黑色线的阈值 (参考 findblob.py)
@@ -58,6 +62,11 @@ radar_retrack_align_count = 0
 
 cam = camera.Camera(320, 240)
 disp = display.Display()
+obstacle_scan_img = image.load("/root/obstacle/obstacle0.jpeg")
+obstacle_left_img = image.load("/root/obstacle/obstacle_left.jpg")
+obstacle_right_img = image.load("/root/obstacle/obstacle_right.jpg")
+obstacle_display_img = None
+obstacle_result_display_until = 0
 
 def send_cmd(vx, vy, w, label="sent"):
     # 按百分比 * 100 发送整数
@@ -82,10 +91,33 @@ def send_line_aligned():
     serial0.write(bytes([LINE_ALIGNED_CMD]))
     print("LINE({}): 0xC2".format(state))
 
+def show_normal_or_obstacle(camera_img):
+    global obstacle_display_img, obstacle_result_display_until
+    now = time.time_ms()
+    if obstacle_display_img:
+        if obstacle_result_display_until == 0 or now < obstacle_result_display_until:
+            disp.show(obstacle_display_img)
+            return
+        obstacle_display_img = None
+        obstacle_result_display_until = 0
+    disp.show(camera_img)
+
 while 1:
     # --- 响应单片机的请求 ---
     rx_data = serial0.read()
     if rx_data:
+        if OBSTACLE_SCAN_CMD in rx_data:
+            obstacle_display_img = obstacle_scan_img
+            obstacle_result_display_until = 0
+            print(">>> OBSTACLE_SCAN received, showing scan image")
+        if OBSTACLE_LEFT_CMD in rx_data:
+            obstacle_display_img = obstacle_left_img
+            obstacle_result_display_until = time.time_ms() + OBSTACLE_RESULT_DISPLAY_MS
+            print(">>> OBSTACLE_LEFT received, showing left image")
+        if OBSTACLE_RIGHT_CMD in rx_data:
+            obstacle_display_img = obstacle_right_img
+            obstacle_result_display_until = time.time_ms() + OBSTACLE_RESULT_DISPLAY_MS
+            print(">>> OBSTACLE_RIGHT received, showing right image")
         if ALIGN_START_CMD in rx_data:
             state = "ALIGN_BACKUP"
             corner_push_count = 0
@@ -391,4 +423,4 @@ while 1:
                         send_cmd(0, 0, 0, "Waiting")
         last_send_time = current_time
 
-    disp.show(img)
+    show_normal_or_obstacle(img)

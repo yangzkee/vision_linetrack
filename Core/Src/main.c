@@ -172,6 +172,9 @@ uint32_t radar_align_last_cmd_ms = 0;
 #define VISION_FIFTH_PIVOT_HOLD_CMD 0xB1
 #define VISION_RADAR_RETRACK_CMD 0xC1
 #define VISION_LINE_ALIGNED_CMD 0xC2
+#define VISION_OBSTACLE_SCAN_CMD 0xC3
+#define VISION_OBSTACLE_LEFT_CMD 0xC4
+#define VISION_OBSTACLE_RIGHT_CMD 0xC5
 /* USER CODE END PV */
 
 /* Private function prototypes -----------------------------------------------*/
@@ -239,6 +242,7 @@ static void RadarAlign_StartScan(void) {
   Dcar_SendVel(0, 0, 0);
   Radar_StartScan();
   move_seq_state = SEQ_SPECIAL6_SCANNING;
+  SendVisionModeCmd(VISION_OBSTACLE_SCAN_CMD);
 }
 
 static void RadarAlign_BeginForwardPush(void) {
@@ -640,20 +644,24 @@ int main(void)
       if (Radar_GetLeftZeroCount() >= 10 || Radar_GetRightZeroCount() >= 10) {
         if (Radar_GetLeftZeroCount() > Radar_GetRightZeroCount()) {
           Dcar_SendPos(-0.6f, 0.0f, 0.0f, 20.0f);
+          SendVisionModeCmd(VISION_OBSTACLE_RIGHT_CMD);
           move_seq_state = SEQ_SPECIAL6_ROUTE_B_STEP1;
           motion_done = 0;
         } else {
           Dcar_SendPos(0.6f, 0.0f, 0.0f, 20.0f);
+          SendVisionModeCmd(VISION_OBSTACLE_LEFT_CMD);
           move_seq_state = SEQ_SPECIAL6_ROUTE_A_STEP1;
           motion_done = 0;
         }
       } else {
         if (Radar_GetLeftDist() < Radar_GetRightDist()) {
           Dcar_SendPos(0.6f, 0.0f, 0.0f, 20.0f);
+          SendVisionModeCmd(VISION_OBSTACLE_LEFT_CMD);
           move_seq_state = SEQ_SPECIAL6_ROUTE_A_STEP1;
           motion_done = 0;
         } else {
           Dcar_SendPos(-0.6f, 0.0f, 0.0f, 20.0f);
+          SendVisionModeCmd(VISION_OBSTACLE_RIGHT_CMD);
           move_seq_state = SEQ_SPECIAL6_ROUTE_B_STEP1;
           motion_done = 0;
         }
