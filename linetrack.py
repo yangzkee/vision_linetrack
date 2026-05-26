@@ -28,6 +28,7 @@ PIXELS_THRESHOLD = 600
 WIDTH_THRESHOLD = 100
 EMERGENCY_STOP_AREA = (320 * 240) // 2       # 占据屏幕一半以上的面积 (约 38400)
 RED_PUSH_FRAMES = 30
+OBSTACLE_RESULT_DISPLAY_MS = 2000
 
 # --- 状态机变量 ---
 state = "TRACKING" # TRACKING, WAIT_FOR_CONFIRM, RADAR_RECOGNITION, PRE_CORNER, PIVOTING
@@ -78,6 +79,11 @@ loose_exit_lora_sent = False       # 第一个宽松巡线段结束后 LoRa 事�
 
 cam = camera.Camera(320, 240)
 disp = display.Display()
+obstacle_scan_img = image.load("/root/obstacle/obstacle0.jpeg")
+obstacle_left_img = image.load("/root/obstacle/obstacle_left.jpg")
+obstacle_right_img = image.load("/root/obstacle/obstacle_right.jpg")
+obstacle_display_img = None
+obstacle_result_display_until = 0
 
 def send_cmd(vx, vy, w, label="sent"):
     # 按百分比 * 100 发送整数
@@ -88,6 +94,17 @@ def send_cmd(vx, vy, w, label="sent"):
 def send_lora_event(label):
     serial0.write(bytes([0xA5] * 10))
     print("LORA_EVENT({}): {}".format(state, label))
+
+def show_normal_or_obstacle(camera_img):
+    global obstacle_display_img, obstacle_result_display_until
+    now = time.time_ms()
+    if obstacle_display_img:
+        if obstacle_result_display_until == 0 or now < obstacle_result_display_until:
+            disp.show(obstacle_display_img)
+            return
+        obstacle_display_img = None
+        obstacle_result_display_until = 0
+    disp.show(camera_img)
 
 while 1:
     img = cam.read()
@@ -572,6 +589,8 @@ while 1:
                         radar_already_done = True 
                         # 连发10个0x55触发单片机雷达
                         serial0.write(bytes([0x55] * 10))
+                        obstacle_display_img = obstacle_scan_img
+                        obstacle_result_display_until = 0
                         print(">>> 3rd Maze Entrance: Requesting Radar Scan...")
                     else:
                         state = "PRE_CORNER"
@@ -601,6 +620,8 @@ while 1:
             if rx_data:
                 # 兼容 bytes/int 匹配
                 if 0x11 in rx_data or b'\x11' in rx_data:
+                    obstacle_display_img = obstacle_left_img
+                    obstacle_result_display_until = time.time_ms() + OBSTACLE_RESULT_DISPLAY_MS
                     # 障碍物在左，执行右转
                     if turn_direction == -1: # 修正账本：如果是从 T-junction 预设的左转进入，则需修正为右转 (+1)
                         path_offset += 2
@@ -611,6 +632,8 @@ while 1:
                     state = "PRE_CORNER"
                     corner_push_count = 0
                 elif 0x99 in rx_data or b'\x99' in rx_data:
+                    obstacle_display_img = obstacle_right_img
+                    obstacle_result_display_until = time.time_ms() + OBSTACLE_RESULT_DISPLAY_MS
                     # 障碍物在右，执行左转
                     if turn_direction == 1:  # 修正账本：如果是从 拐角或特殊情况 预设的右转进入
                         path_offset -= 2
@@ -706,4 +729,4 @@ while 1:
 
         last_send_time = current_time
 
-    disp.show(img)
+    show_normal_or_obstacle(img)
