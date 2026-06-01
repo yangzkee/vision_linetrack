@@ -156,8 +156,8 @@ uint32_t radar_align_last_cmd_ms = 0;
 #define RADAR_ALIGN_CMD_LOST_MS 150
 
 /* TALIGN uses X in pixels and A in centi-degrees. */
-#define RADAR_ALIGN_X_DEADBAND_PX 6
-#define RADAR_ALIGN_ANGLE_DEADBAND_CD 50
+#define RADAR_ALIGN_X_DEADBAND_PX 4
+#define RADAR_ALIGN_ANGLE_DEADBAND_CD 30
 #define RADAR_ALIGN_X_KP 0.25f
 #define RADAR_ALIGN_ANGLE_KP 0.50f
 #define RADAR_ALIGN_MAX_VX 4.0f

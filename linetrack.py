@@ -320,16 +320,11 @@ while 1:
                 send_cmd(vx, vy, w)
                 
                 if has_horizontal:
-                    # 第一个拐角确定地图方向；迷宫后直角弯沿同方向找线。
+                    # 横线只决定本次候选转向；第一次真实 pivot 时再锁定全局方向。
                     if b_center_x < 160:
                         detected_direction = -1
                     else:
                         detected_direction = 1
-
-                    if first_turn_direction == 0:
-                        first_turn_direction = detected_direction
-                        print(">>> First turn locked: {} (blob_x:{})".format(
-                            "Left" if first_turn_direction < 0 else "Right", b_center_x))
 
                     if post_maze_force_turn and first_turn_direction != 0:
                         turn_direction = first_turn_direction
@@ -395,6 +390,10 @@ while 1:
             if fifth_pivot_hold and fifth_pivot_pulse_count < FIFTH_PIVOT_MIN_PULSES:
                 pivot_recovery_count = 0
                 if current_time - pivot_wait_time >= 500:
+                    if first_turn_direction == 0:
+                        first_turn_direction = turn_direction
+                        print(">>> First pivot direction locked: {}".format(
+                            "Left" if first_turn_direction < 0 else "Right"))
                     send_cmd(0, 0, TURN_W * turn_direction, "Fifth_Force_Rot")
                     pivot_wait_time = current_time
                     fifth_pivot_pulse_count += 1
@@ -419,6 +418,10 @@ while 1:
                     # 间歇性旋转逻辑：旋一次，停 0.5 秒给视觉识别
                     if current_time - pivot_wait_time >= 500: # 500ms 等待期满
                         # 根据检测到的方向进行旋转
+                        if first_turn_direction == 0:
+                            first_turn_direction = turn_direction
+                            print(">>> First pivot direction locked: {}".format(
+                                "Left" if first_turn_direction < 0 else "Right"))
                         send_cmd(0, 0, TURN_W * turn_direction, "Rot_Pulse")
                         pivot_wait_time = current_time # 记录旋转动作的时间，开始计时
                     else:
