@@ -143,7 +143,8 @@ uint32_t radar_align_last_cmd_ms = 0;
 #define VISION_CMD_SCALE 100.0f
 #define CHASSIS_MAX_LINEAR_SPEED 40.0f
 #define CHASSIS_MAX_ANGULAR_SPEED 40.0f
-#define POST_CORNER_VY_LIMIT 50.0f
+#define POST_CORNER_VY_LIMIT 30.0f
+#define SECOND_TO_THIRD_CORNER_VY_LIMIT 20.0f
 #define BLIND_TURN_RELEASE_VY_MIN_RAW 1500
 #define BLIND_TURN_RELEASE_W_MAX_RAW 2500
 #define BLIND_TURN_RELEASE_FRAMES 6
@@ -175,6 +176,7 @@ uint32_t radar_align_last_cmd_ms = 0;
 #define VISION_OBSTACLE_SCAN_CMD 0xC3
 #define VISION_OBSTACLE_LEFT_CMD 0xC4
 #define VISION_OBSTACLE_RIGHT_CMD 0xC5
+#define VISION_FINAL_ROUTE_DONE_CMD 0xC6
 /* USER CODE END PV */
 
 /* Private function prototypes -----------------------------------------------*/
@@ -620,6 +622,10 @@ int main(void)
               float vy_in = vy_int / VISION_CMD_SCALE;
               float w_in = w_int / VISION_CMD_SCALE;
               
+              if (corner_count == 2 && vy_in > SECOND_TO_THIRD_CORNER_VY_LIMIT) {
+                vy_in = SECOND_TO_THIRD_CORNER_VY_LIMIT;
+              }
+
               // --- 限速控制逻辑 ---
               // Maix 发送的是百分比速度 * 100，例如 40.0 会发成 4000。
               // 因此这里恢复后的 vy_in 单位是 100/40/20 这一档，不是 0.5。
@@ -714,7 +720,7 @@ int main(void)
         Dcar_SendPos(0.0f, 1.45f, 0.0f, 20.0f);
         move_seq_state = SEQ_SPECIAL2_FORWARD;
       } else if (move_seq_state == SEQ_SPECIAL2_FORWARD) {
-        float dx = (map_type == 2) ? 0.3f : -0.3f; // 地图二向右(+)，地图一向左(-)
+        float dx = (map_type == 2) ? 0.2f : -0.2f; // 地图二向右(+)，地图一向左(-)
         Dcar_SendPos(dx, 0.0f, 0.0f, 20.0f);
         move_seq_state = SEQ_SPECIAL2_STRAFE_LEFT;
       } else if (move_seq_state == SEQ_SPECIAL2_STRAFE_LEFT) {
@@ -764,6 +770,7 @@ int main(void)
         Dcar_SendArc(0.08f, angle, 10.0f);
         move_seq_state = SEQ_SPECIAL6_COMMON_ARC;
       } else if (move_seq_state == SEQ_SPECIAL6_COMMON_ARC) {
+        SendVisionModeCmd(VISION_FINAL_ROUTE_DONE_CMD);
         move_seq_state = SEQ_IDLE;
         stop_cmd_count = 0;
         Radar_Reset();

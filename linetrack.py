@@ -29,6 +29,7 @@ LINE_ALIGNED_CMD = 0xC2
 OBSTACLE_SCAN_CMD = 0xC3
 OBSTACLE_LEFT_CMD = 0xC4
 OBSTACLE_RIGHT_CMD = 0xC5
+FINAL_ROUTE_DONE_CMD = 0xC6
 RADAR_ALIGN_PUSH_FRAMES = 30
 FIFTH_PIVOT_MIN_PULSES = 3
 RADAR_RETRACK_STABLE_FRAMES = 5
@@ -118,6 +119,9 @@ while 1:
             obstacle_display_img = obstacle_right_img
             obstacle_result_display_until = time.time_ms() + OBSTACLE_RESULT_DISPLAY_MS
             print(">>> OBSTACLE_RIGHT received, showing right image")
+        if FINAL_ROUTE_DONE_CMD in rx_data:
+            post_maze_force_turn = True
+            print(">>> FINAL_ROUTE_DONE received, forcing future turns to first direction")
         if ALIGN_START_CMD in rx_data:
             state = "ALIGN_BACKUP"
             corner_push_count = 0
@@ -292,7 +296,6 @@ while 1:
 
                 if radar_retrack_align_count >= RADAR_RETRACK_STABLE_FRAMES:
                     send_line_aligned()
-                    post_maze_force_turn = True
                     state = "TRACKING"
                     radar_retrack_align_count = 0
             else:
