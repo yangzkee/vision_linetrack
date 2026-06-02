@@ -285,7 +285,7 @@ while 1:
                 pos_err = best_vertical.x2() - 160
                 theta_err = best_vertical.theta() - 180 if best_vertical.theta() > 90 else best_vertical.theta()
                 vx = pos_err * KP_POS
-                vy = 20.0
+                vy = 10.0
                 w = theta_err * KP_ROT
                 send_cmd(vx, vy, w, "Radar_Retrack")
 

@@ -720,7 +720,7 @@ int main(void)
         Dcar_SendPos(0.0f, 1.45f, 0.0f, 20.0f);
         move_seq_state = SEQ_SPECIAL2_FORWARD;
       } else if (move_seq_state == SEQ_SPECIAL2_FORWARD) {
-        float dx = (map_type == 2) ? 0.2f : -0.2f; // 地图二向右(+)，地图一向左(-)
+        float dx = (map_type == 2) ? 0.22f : -0.22f; // 地图二向右(+)，地图一向左(-)
         Dcar_SendPos(dx, 0.0f, 0.0f, 20.0f);
         move_seq_state = SEQ_SPECIAL2_STRAFE_LEFT;
       } else if (move_seq_state == SEQ_SPECIAL2_STRAFE_LEFT) {
