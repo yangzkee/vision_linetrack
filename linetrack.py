@@ -30,6 +30,7 @@ OBSTACLE_SCAN_CMD = 0xC3
 OBSTACLE_LEFT_CMD = 0xC4
 OBSTACLE_RIGHT_CMD = 0xC5
 FINAL_ROUTE_DONE_CMD = 0xC6
+RED_STOP_LORA_CMD = 0xC7
 RADAR_ALIGN_PUSH_FRAMES = 30
 FIFTH_PIVOT_MIN_PULSES = 3
 RADAR_RETRACK_STABLE_FRAMES = 5
@@ -240,6 +241,8 @@ while 1:
             if total_red_area >= EMERGENCY_STOP_AREA:
                 red_stop_triggered = True
                 red_push_count = 0
+                serial0.write(bytes([RED_STOP_LORA_CMD]))
+                print(">>> RED_STOP_LORA sent")
                 send_cmd(0, 40, 0, "RED_PUSH")
                 red_push_count += 1
                 img.draw_string(10, 80, "RED FINISH", color=image.COLOR_RED, scale=2.0)

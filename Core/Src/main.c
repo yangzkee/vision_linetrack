@@ -56,6 +56,7 @@ uint8_t uart2_rx_idx = 0;
 uint8_t uart2_rx_byte = 0;
 volatile uint8_t uart2_line_complete = 0;
 volatile uint8_t line_aligned_ready = 0;
+volatile uint8_t red_stop_lora_ready = 0;
 
 /* UART1 Receive Buffer (from Chassis) */
 #define ODOM_FRAME_LEN 43
@@ -178,6 +179,7 @@ uint32_t radar_align_last_cmd_ms = 0;
 #define VISION_OBSTACLE_LEFT_CMD 0xC4
 #define VISION_OBSTACLE_RIGHT_CMD 0xC5
 #define VISION_FINAL_ROUTE_DONE_CMD 0xC6
+#define VISION_RED_STOP_LORA_CMD 0xC7
 #define RADAR_OBSTACLE_DEADBAND_M 0.15f
 #define LORA_TEAM_NUMBER 33
 #define LORA_TEAM_NAME "BIBILABU"
@@ -235,6 +237,14 @@ static void SendVisionModeCmd(uint8_t cmd) {
     HAL_UART_Transmit(&huart2, &cmd, 1, 10);
     HAL_Delay(10);
   }
+}
+
+static void RequestStopLoraMessage(void) {
+  pending_lora_type = 2;
+  pending_lora_time_ms = HAL_GetTick();
+
+  uint8_t req[1] = {0x77};
+  HAL_UART_Transmit(&huart2, req, 1, 10);
 }
 
 static void RadarAlign_Start(void) {
@@ -447,6 +457,12 @@ int main(void)
     Radar_UpdateObstacleScan();
     RadarAlign_UpdateTick();
 
+    if (red_stop_lora_ready) {
+      red_stop_lora_ready = 0;
+      RequestStopLoraMessage();
+      Dcar_SendVel(0, 0, 0);
+    }
+
     if (move_seq_state == SEQ_SPECIAL6_WAIT_LINE_ALIGN && line_aligned_ready) {
       line_aligned_ready = 0;
       Dcar_SendVel(0, 0, 0);
@@ -508,11 +524,7 @@ int main(void)
         } else if (sscanf((char *)uart2_rx_buf, "Vx:%d Vy:%d W:%d", &vx_int,
                           &vy_int, &w_int) == 3) {
           if (vx_int == 0 && vy_int == 0 && w_int == 9999) {
-            pending_lora_type = 2;
-            pending_lora_time_ms = HAL_GetTick();
-
-            uint8_t req[1] = {0x77};
-            HAL_UART_Transmit(&huart2, req, 1, 10);
+            RequestStopLoraMessage();
             Dcar_SendVel(0, 0, 0);
           } else {
             Dcar_SendVel(scale_vision_linear(vx_int), scale_vision_linear(vy_int),
@@ -533,11 +545,7 @@ int main(void)
         } else if (sscanf((char *)uart2_rx_buf, "Vx:%d Vy:%d W:%d", &vx_int,
                           &vy_int, &w_int) == 3) {
           if (vx_int == 0 && vy_int == 0 && w_int == 9999) {
-            pending_lora_type = 2;
-            pending_lora_time_ms = HAL_GetTick();
-
-            uint8_t req[1] = {0x77};
-            HAL_UART_Transmit(&huart2, req, 1, 10);
+            RequestStopLoraMessage();
             Dcar_SendVel(0, 0, 0);
           } else {
             radar_align_last_cmd_ms = HAL_GetTick();
@@ -557,11 +565,7 @@ int main(void)
         } else if (sscanf((char *)uart2_rx_buf, "Vx:%d Vy:%d W:%d", &vx_int,
                           &vy_int, &w_int) == 3) {
           if (vx_int == 0 && vy_int == 0 && w_int == 9999) {
-            pending_lora_type = 2;
-            pending_lora_time_ms = HAL_GetTick();
-
-            uint8_t req[1] = {0x77};
-            HAL_UART_Transmit(&huart2, req, 1, 10);
+            RequestStopLoraMessage();
             Dcar_SendVel(0, 0, 0);
           } else if (!(vx_int == 0 && vy_int == 0 &&
                        (w_int == 7000 || w_int == -7000))) {
@@ -629,11 +633,7 @@ int main(void)
             }
           } else if (vx_int == 0 && vy_int == 0 && w_int == 9999) {
             // --- 红框紧急停车特殊脉冲 ---
-            pending_lora_type = 2; // 2 代表 STOP 消息
-            pending_lora_time_ms = HAL_GetTick();
-            
-            uint8_t req[1] = {0x77};
-            HAL_UART_Transmit(&huart2, req, 1, 10);
+            RequestStopLoraMessage();
             
             // 抹除 9999 参数避免失控，底层自然执行停车
             w_int = 0;
@@ -880,6 +880,9 @@ void HAL_UART_RxCpltCallback(UART_HandleTypeDef *huart) {
   if (huart->Instance == USART2) {
     if (uart2_rx_byte == VISION_LINE_ALIGNED_CMD) {
       line_aligned_ready = 1;
+      uart2_rx_idx = 0;
+    } else if (uart2_rx_byte == VISION_RED_STOP_LORA_CMD) {
+      red_stop_lora_ready = 1;
       uart2_rx_idx = 0;
     } else if (uart2_rx_byte == '\n' || uart2_rx_byte == '\r') {
       if (uart2_rx_idx > 0) {
