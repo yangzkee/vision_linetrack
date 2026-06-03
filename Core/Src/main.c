@@ -134,6 +134,7 @@ uint8_t pending_lora_type = 0; // 1: LAP, 2: STOP
 uint32_t pending_lora_time_ms = 0;
 
 uint8_t speed_limit_active = 0; // 第四个路口后激活限速保护
+uint8_t post_special1_vy_limit_active = 0; // 第一段小圆弧结束后到第二段固定路线前限速
 
 uint8_t radar_align_stable_count = 0;
 uint32_t radar_align_start_ms = 0;
@@ -543,6 +544,14 @@ int main(void)
           }
           HAL_GPIO_TogglePin(LED0_GPIO_Port, LED0_Pin);
 
+          if (post_special1_vy_limit_active && map_type == 1 &&
+              vx_int == 0 && vy_int == 0 && (w_int == 7000 || w_int == -7000)) {
+            w_int = -7000;
+          } else if (post_special1_vy_limit_active && map_type == 2 &&
+                     vx_int == 0 && vy_int == 0 && (w_int == 7000 || w_int == -7000)) {
+            w_int = 7000;
+          }
+
           if (vx_int == 0 && vy_int == 0 && (w_int == 7000 || w_int == -7000)) {
             if (!was_blind_turning) {
               corner_count++;
@@ -562,6 +571,7 @@ int main(void)
               }
 
               if (corner_count == 3) {
+                post_special1_vy_limit_active = 0;
                 float dx = (map_type == 2) ? -0.23f : 0.23f; // 地图二向左(-)，地图一向右(+)
                 Dcar_SendPos(dx, 0.0f, 0.0f, 20.0f);
                 move_seq_state = SEQ_SPECIAL2_STRAFE_RIGHT;
@@ -622,7 +632,7 @@ int main(void)
               float vy_in = vy_int / VISION_CMD_SCALE;
               float w_in = w_int / VISION_CMD_SCALE;
               
-              if (corner_count == 2 && vy_in > SECOND_TO_THIRD_CORNER_VY_LIMIT) {
+              if (post_special1_vy_limit_active && vy_in > SECOND_TO_THIRD_CORNER_VY_LIMIT) {
                 vy_in = SECOND_TO_THIRD_CORNER_VY_LIMIT;
               }
 
@@ -698,6 +708,7 @@ int main(void)
       } else if (move_seq_state == SEQ_SPECIAL1_ARC4) {
         move_seq_state = SEQ_IDLE;
         stop_cmd_count = 0;
+        post_special1_vy_limit_active = 1;
         
         // --- 第一动作完成后请求北京时间，稍后一起通过 LoRa 发送 ---
         extern uint8_t pending_lora_type;
