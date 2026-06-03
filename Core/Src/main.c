@@ -178,6 +178,7 @@ uint32_t radar_align_last_cmd_ms = 0;
 #define VISION_OBSTACLE_LEFT_CMD 0xC4
 #define VISION_OBSTACLE_RIGHT_CMD 0xC5
 #define VISION_FINAL_ROUTE_DONE_CMD 0xC6
+#define RADAR_OBSTACLE_DEADBAND_M 0.15f
 /* USER CODE END PV */
 
 /* Private function prototypes -----------------------------------------------*/
@@ -243,6 +244,14 @@ static void RadarAlign_Start(void) {
 
 static void RadarAlign_StartScan(void) {
   Dcar_SendVel(0, 0, 0);
+  Radar_StartScan();
+  move_seq_state = SEQ_SPECIAL6_SCANNING;
+  SendVisionModeCmd(VISION_OBSTACLE_SCAN_CMD);
+}
+
+static void RadarAlign_RestartScan(void) {
+  Dcar_SendVel(0, 0, 0);
+  Radar_Reset();
   Radar_StartScan();
   move_seq_state = SEQ_SPECIAL6_SCANNING;
   SendVisionModeCmd(VISION_OBSTACLE_SCAN_CMD);
@@ -605,9 +614,14 @@ int main(void)
             w_int = 0;
             blind_turn_release_count = 0;
           } else if (was_blind_turning) {
-            uint8_t stable_forward_cmd =
-                (vy_int >= BLIND_TURN_RELEASE_VY_MIN_RAW) &&
-                (abs(w_int) <= BLIND_TURN_RELEASE_W_MAX_RAW);
+            uint8_t stable_forward_cmd = 0;
+            if (corner_count >= 5) {
+              stable_forward_cmd = (vy_int >= BLIND_TURN_RELEASE_VY_MIN_RAW);
+            } else {
+              stable_forward_cmd =
+                  (vy_int >= BLIND_TURN_RELEASE_VY_MIN_RAW) &&
+                  (abs(w_int) <= BLIND_TURN_RELEASE_W_MAX_RAW);
+            }
 
             if (stable_forward_cmd) {
               if (blind_turn_release_count < BLIND_TURN_RELEASE_FRAMES) {
@@ -670,16 +684,20 @@ int main(void)
           motion_done = 0;
         }
       } else {
-        if (Radar_GetLeftDist() < Radar_GetRightDist()) {
+        float left_dist = Radar_GetLeftDist();
+        float right_dist = Radar_GetRightDist();
+        if (left_dist + RADAR_OBSTACLE_DEADBAND_M < right_dist) {
           Dcar_SendPos(0.6f, 0.0f, 0.0f, 20.0f);
           SendVisionModeCmd(VISION_OBSTACLE_LEFT_CMD);
           move_seq_state = SEQ_SPECIAL6_ROUTE_A_STEP1;
           motion_done = 0;
-        } else {
+        } else if (right_dist + RADAR_OBSTACLE_DEADBAND_M < left_dist) {
           Dcar_SendPos(-0.6f, 0.0f, 0.0f, 20.0f);
           SendVisionModeCmd(VISION_OBSTACLE_RIGHT_CMD);
           move_seq_state = SEQ_SPECIAL6_ROUTE_B_STEP1;
           motion_done = 0;
+        } else {
+          RadarAlign_RestartScan();
         }
       }
     }
