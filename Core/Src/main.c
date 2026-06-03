@@ -179,6 +179,11 @@ uint32_t radar_align_last_cmd_ms = 0;
 #define VISION_OBSTACLE_RIGHT_CMD 0xC5
 #define VISION_FINAL_ROUTE_DONE_CMD 0xC6
 #define RADAR_OBSTACLE_DEADBAND_M 0.15f
+#define LORA_TEAM_NUMBER 33
+#define LORA_TEAM_NAME "BIBILABU"
+#define LORA_TARGET_ADDR_HIGH 0x00
+#define LORA_TARGET_ADDR_LOW 0x01
+#define LORA_TARGET_CHANNEL 0x0A
 /* USER CODE END PV */
 
 /* Private function prototypes -----------------------------------------------*/
@@ -455,20 +460,40 @@ int main(void)
         uart2_line_complete) {
       if (strncmp((char *)uart2_rx_buf, "TIME:", 5) == 0) {
         if (pending_lora_type > 0) {
-          char lora_msg[64];
+          char lora_msg[80];
+          uint8_t lora_frame[83];
+          const uint8_t lora_header[3] = {LORA_TARGET_ADDR_HIGH,
+                                          LORA_TARGET_ADDR_LOW,
+                                          LORA_TARGET_CHANNEL};
+          char time_hms[9] = "00:00:00";
+          char *time_text = (char *)uart2_rx_buf + 5;
           uint32_t elapsed_ms = (has_cam_started && (pending_lora_time_ms >= cam_start_time_ms)) ? (pending_lora_time_ms - cam_start_time_ms) : 0;
           uint32_t run_time = elapsed_ms / 1000;
           uint32_t mins = run_time / 60;
           uint32_t secs = run_time % 60;
-          
-          char* prefix = (pending_lora_type == 1) ? "LAP" : "STOP";
-          // 剔除 TIME: 的前缀以及换行符直接使用后面的北京时间进行拼接
-          snprintf(lora_msg, sizeof(lora_msg), "%s %lu:%02lu %.19s\r\n", prefix,
-                   (unsigned long)mins, (unsigned long)secs,
-                   (char *)uart2_rx_buf + 5);
-          
+
+          if (strlen(time_text) >= 19) {
+            memcpy(time_hms, time_text + 11, 8);
+            time_hms[8] = '\0';
+          }
+
+          int msg_len = snprintf(lora_msg, sizeof(lora_msg),
+                                 "%s, Team%d: %s, Duration: %lu:%02lu\r\n",
+                                 time_hms, LORA_TEAM_NUMBER, LORA_TEAM_NAME,
+                                 (unsigned long)mins,
+                                 (unsigned long)secs);
+          if (msg_len < 0) {
+            msg_len = 0;
+          } else if ((size_t)msg_len >= sizeof(lora_msg)) {
+            msg_len = sizeof(lora_msg) - 1;
+          }
+
+          memcpy(lora_frame, lora_header, sizeof(lora_header));
+          memcpy(lora_frame + sizeof(lora_header), lora_msg, (size_t)msg_len);
+
           extern UART_HandleTypeDef huart4;
-          HAL_UART_Transmit(&huart4, (uint8_t*)lora_msg, strlen(lora_msg), 100);
+          HAL_UART_Transmit(&huart4, lora_frame,
+                            (uint16_t)(sizeof(lora_header) + (size_t)msg_len), 100);
           pending_lora_type = 0;
         }
       } else if (move_seq_state == SEQ_SPECIAL6_WAIT_LINE_ALIGN) {
