@@ -148,6 +148,7 @@ uint32_t post_fixed_route_turn_suppress_until_ms = 0;
 #define CHASSIS_MAX_ANGULAR_SPEED 40.0f
 #define POST_CORNER_VY_LIMIT 30.0f
 #define SECOND_TO_THIRD_CORNER_VY_LIMIT 20.0f
+#define OBSTACLE_ROUTE_VY_LIMIT 20.0f
 #define BLIND_TURN_RELEASE_VY_MIN_RAW 1500
 #define BLIND_TURN_RELEASE_W_MAX_RAW 2500
 #define BLIND_TURN_RELEASE_FRAMES 6
@@ -183,8 +184,8 @@ uint32_t post_fixed_route_turn_suppress_until_ms = 0;
 #define VISION_FINAL_ROUTE_DONE_CMD 0xC6
 #define VISION_RED_STOP_LORA_CMD 0xC7
 #define RADAR_OBSTACLE_DEADBAND_M 0.15f
-#define LORA_TEAM_NUMBER 33
-#define LORA_TEAM_NAME "BIBILABU"
+#define LORA_TEAM_NUMBER 29
+#define LORA_TEAM_NAME "EGGY PARTY"
 #define LORA_TARGET_ADDR_HIGH 0x00
 #define LORA_TARGET_ADDR_LOW 0x01
 #define LORA_TARGET_CHANNEL 0x0A
@@ -481,7 +482,7 @@ int main(void)
     if (move_seq_state == SEQ_SPECIAL6_WAIT_LINE_ALIGN && line_aligned_ready) {
       line_aligned_ready = 0;
       Dcar_SendVel(0, 0, 0);
-      Dcar_SendPos(0.0f, 0.6f, 0.0f, 20.0f);
+      Dcar_SendPos(0.0f, 0.7f, 0.0f, 20.0f);
       move_seq_state = SEQ_SPECIAL6_COMMON_FORWARD;
       motion_done = 0;
     }
@@ -530,13 +531,51 @@ int main(void)
           HAL_UART_Transmit(&huart4, lora_frame, lora_frame_len, 100);
           pending_lora_type = 0;
         }
+      } else if (move_seq_state == SEQ_SPECIAL6_ROUTE_A_STEP2 ||
+                 move_seq_state == SEQ_SPECIAL6_ROUTE_B_STEP2) {
+        int vx_int, vy_int, w_int;
+
+        if (sscanf((char *)uart2_rx_buf, "Vx:%d Vy:%d W:%d", &vx_int,
+                   &vy_int, &w_int) == 3) {
+          if (vx_int == 0 && vy_int == 0 && w_int == 9999) {
+            RequestStopLoraMessage();
+            Dcar_SendVel(0, 0, 0);
+          } else if (IsVisionTurnPulse(vx_int, vy_int, w_int) &&
+                     IsPostFixedRouteTurnSuppressActive()) {
+            Dcar_SendVel(0, 0, 0);
+          } else if (IsVisionTurnPulse(vx_int, vy_int, w_int)) {
+            Dcar_SendVel(0, 0, 0);
+            if (move_seq_state == SEQ_SPECIAL6_ROUTE_A_STEP2) {
+              Dcar_SendPos(-0.6f, 0.0f, 0.0f, 20.0f);
+              move_seq_state = SEQ_SPECIAL6_ROUTE_A_STEP3;
+            } else {
+              Dcar_SendPos(0.6f, 0.0f, 0.0f, 20.0f);
+              move_seq_state = SEQ_SPECIAL6_ROUTE_B_STEP3;
+            }
+            motion_done = 0;
+          } else if (!IsPostFixedRouteTurnSuppressActive() || vy_int != 0) {
+            float vx_in = vx_int / VISION_CMD_SCALE;
+            float vy_in = vy_int / VISION_CMD_SCALE;
+            float w_in = w_int / VISION_CMD_SCALE;
+
+            if (vy_in > OBSTACLE_ROUTE_VY_LIMIT) {
+              vy_in = OBSTACLE_ROUTE_VY_LIMIT;
+            }
+
+            Dcar_SendVel((vx_in / 100.0f) * CHASSIS_MAX_LINEAR_SPEED,
+                         (vy_in / 100.0f) * CHASSIS_MAX_LINEAR_SPEED,
+                         (w_in / 100.0f) * CHASSIS_MAX_ANGULAR_SPEED);
+          } else {
+            Dcar_SendVel(0, 0, 0);
+          }
+        }
       } else if (move_seq_state == SEQ_SPECIAL6_WAIT_LINE_ALIGN) {
         int vx_int, vy_int, w_int;
 
         if (strncmp((char *)uart2_rx_buf, "LINE:ALIGNED", 12) == 0) {
           line_aligned_ready = 0;
           Dcar_SendVel(0, 0, 0);
-          Dcar_SendPos(0.0f, 0.6f, 0.0f, 20.0f);
+          Dcar_SendPos(0.0f, 0.7f, 0.0f, 20.0f);
           move_seq_state = SEQ_SPECIAL6_COMMON_FORWARD;
           motion_done = 0;
         } else if (sscanf((char *)uart2_rx_buf, "Vx:%d Vy:%d W:%d", &vx_int,
@@ -544,9 +583,14 @@ int main(void)
           if (vx_int == 0 && vy_int == 0 && w_int == 9999) {
             RequestStopLoraMessage();
             Dcar_SendVel(0, 0, 0);
-          } else {
+          } else if (IsVisionTurnPulse(vx_int, vy_int, w_int) &&
+                     IsPostFixedRouteTurnSuppressActive()) {
+            Dcar_SendVel(0, 0, 0);
+          } else if (!IsPostFixedRouteTurnSuppressActive() || vy_int != 0) {
             Dcar_SendVel(scale_vision_linear(vx_int), scale_vision_linear(vy_int),
                          scale_vision_angular(w_int));
+          } else {
+            Dcar_SendVel(0, 0, 0);
           }
         }
       } else if (move_seq_state == SEQ_SPECIAL6_ALIGN_BACKUP ||
@@ -828,23 +872,25 @@ int main(void)
         BeginPostFixedRouteTurnSuppress();
         speed_limit_active = 1; // 完成第四个弯的所有固定动作，开启限速保护
       } else if (move_seq_state == SEQ_SPECIAL6_ROUTE_A_STEP1) {
-        Dcar_SendPos(0.0f, 0.7f, 0.0f, 20.0f);
+        Dcar_SendVel(0, 0, 0);
+        BeginPostFixedRouteTurnSuppress();
         move_seq_state = SEQ_SPECIAL6_ROUTE_A_STEP2;
       } else if (move_seq_state == SEQ_SPECIAL6_ROUTE_A_STEP2) {
-        Dcar_SendPos(-0.6f, 0.0f, 0.0f, 20.0f);
-        move_seq_state = SEQ_SPECIAL6_ROUTE_A_STEP3;
+        motion_done = 0;
       } else if (move_seq_state == SEQ_SPECIAL6_ROUTE_A_STEP3) {
         Dcar_SendVel(0, 0, 0);
+        BeginPostFixedRouteTurnSuppress();
         SendVisionModeCmd(VISION_RADAR_RETRACK_CMD);
         move_seq_state = SEQ_SPECIAL6_WAIT_LINE_ALIGN;
       } else if (move_seq_state == SEQ_SPECIAL6_ROUTE_B_STEP1) {
-        Dcar_SendPos(0.0f, 0.7f, 0.0f, 20.0f);
+        Dcar_SendVel(0, 0, 0);
+        BeginPostFixedRouteTurnSuppress();
         move_seq_state = SEQ_SPECIAL6_ROUTE_B_STEP2;
       } else if (move_seq_state == SEQ_SPECIAL6_ROUTE_B_STEP2) {
-        Dcar_SendPos(0.6f, 0.0f, 0.0f, 20.0f);
-        move_seq_state = SEQ_SPECIAL6_ROUTE_B_STEP3;
+        motion_done = 0;
       } else if (move_seq_state == SEQ_SPECIAL6_ROUTE_B_STEP3) {
         Dcar_SendVel(0, 0, 0);
+        BeginPostFixedRouteTurnSuppress();
         SendVisionModeCmd(VISION_RADAR_RETRACK_CMD);
         move_seq_state = SEQ_SPECIAL6_WAIT_LINE_ALIGN;
       } else if (move_seq_state == SEQ_SPECIAL6_COMMON_FORWARD) {
