@@ -21,6 +21,7 @@ last_send_time = 0
 SEND_INTERVAL = 50  
 TURN_W = 70      # 基础转弯角速度
 PIVOT_RECOVERY_CONFIRM_FRAMES = 4  # 疑似找到主线后，连续确认 4 帧再退出旋转
+FIRST_CORNER_FORCE_DIRECTION = 1  # 0不强制，-1第一个拐角左转，1第一个拐角右转
 ALIGN_START_CMD = 0xA1
 ALIGN_STOP_CMD = 0xA2
 FIFTH_PIVOT_HOLD_CMD = 0xB1
@@ -332,6 +333,10 @@ while 1:
                     if post_maze_force_turn and first_turn_direction != 0:
                         turn_direction = first_turn_direction
                         print(">>> Post-maze forced turn: {}".format(
+                            "Left" if turn_direction < 0 else "Right"))
+                    elif global_corner_count == 0 and FIRST_CORNER_FORCE_DIRECTION != 0:
+                        turn_direction = FIRST_CORNER_FORCE_DIRECTION
+                        print(">>> First corner forced: {}".format(
                             "Left" if turn_direction < 0 else "Right"))
                     else:
                         turn_direction = detected_direction
