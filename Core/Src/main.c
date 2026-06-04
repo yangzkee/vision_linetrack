@@ -141,6 +141,7 @@ uint8_t radar_align_stable_count = 0;
 uint32_t radar_align_start_ms = 0;
 uint32_t radar_align_settle_start_ms = 0;
 uint32_t radar_align_last_cmd_ms = 0;
+uint32_t post_fixed_route_turn_suppress_until_ms = 0;
 
 #define VISION_CMD_SCALE 100.0f
 #define CHASSIS_MAX_LINEAR_SPEED 40.0f
@@ -150,6 +151,7 @@ uint32_t radar_align_last_cmd_ms = 0;
 #define BLIND_TURN_RELEASE_VY_MIN_RAW 1500
 #define BLIND_TURN_RELEASE_W_MAX_RAW 2500
 #define BLIND_TURN_RELEASE_FRAMES 6
+#define POST_FIXED_ROUTE_TURN_SUPPRESS_MS 500U
 
 #define RADAR_ALIGN_STABLE_FRAMES 8
 #define RADAR_ALIGN_TIMEOUT_MS 3000
@@ -220,6 +222,19 @@ static uint8_t IsRadarAlignState(void) {
   return move_seq_state == SEQ_SPECIAL6_ALIGN_ANGLE ||
          move_seq_state == SEQ_SPECIAL6_ALIGN_CENTER ||
          move_seq_state == SEQ_SPECIAL6_ALIGN_SETTLE;
+}
+
+static uint8_t IsVisionTurnPulse(int vx_int, int vy_int, int w_int) {
+  return vx_int == 0 && vy_int == 0 && (w_int == 7000 || w_int == -7000);
+}
+
+static void BeginPostFixedRouteTurnSuppress(void) {
+  post_fixed_route_turn_suppress_until_ms =
+      HAL_GetTick() + POST_FIXED_ROUTE_TURN_SUPPRESS_MS;
+}
+
+static uint8_t IsPostFixedRouteTurnSuppressActive(void) {
+  return (int32_t)(HAL_GetTick() - post_fixed_route_turn_suppress_until_ms) < 0;
 }
 
 static float scale_vision_linear(int value) {
@@ -583,14 +598,19 @@ int main(void)
           HAL_GPIO_TogglePin(LED0_GPIO_Port, LED0_Pin);
 
           if (post_special1_vy_limit_active && map_type == 1 &&
-              vx_int == 0 && vy_int == 0 && (w_int == 7000 || w_int == -7000)) {
+              IsVisionTurnPulse(vx_int, vy_int, w_int)) {
             w_int = -7000;
           } else if (post_special1_vy_limit_active && map_type == 2 &&
-                     vx_int == 0 && vy_int == 0 && (w_int == 7000 || w_int == -7000)) {
+                     IsVisionTurnPulse(vx_int, vy_int, w_int)) {
             w_int = 7000;
           }
 
-          if (vx_int == 0 && vy_int == 0 && (w_int == 7000 || w_int == -7000)) {
+          if (IsVisionTurnPulse(vx_int, vy_int, w_int) &&
+              IsPostFixedRouteTurnSuppressActive()) {
+            w_int = 0;
+          }
+
+          if (IsVisionTurnPulse(vx_int, vy_int, w_int)) {
             if (!was_blind_turning) {
               corner_count++;
               was_blind_turning = 1;
@@ -751,6 +771,7 @@ int main(void)
       } else if (move_seq_state == SEQ_SPECIAL1_ARC4) {
         move_seq_state = SEQ_IDLE;
         stop_cmd_count = 0;
+        BeginPostFixedRouteTurnSuppress();
         post_special1_vy_limit_active = 1;
         
         // --- 第一动作完成后请求北京时间，稍后一起通过 LoRa 发送 ---
@@ -767,9 +788,11 @@ int main(void)
       } else if (move_seq_state == SEQ_SPECIAL_TURN) {
         move_seq_state = SEQ_IDLE;
         stop_cmd_count = 0;
+        BeginPostFixedRouteTurnSuppress();
       } else if (move_seq_state == SEQ_SPECIAL_ARC) {
         move_seq_state = SEQ_IDLE;
         stop_cmd_count = 0;
+        BeginPostFixedRouteTurnSuppress();
       } else if (move_seq_state == SEQ_SPECIAL2_STRAFE_RIGHT) {
         Dcar_SendPos(0.0f, 1.45f, 0.0f, 20.0f);
         move_seq_state = SEQ_SPECIAL2_FORWARD;
@@ -780,6 +803,7 @@ int main(void)
       } else if (move_seq_state == SEQ_SPECIAL2_STRAFE_LEFT) {
         move_seq_state = SEQ_IDLE;
         stop_cmd_count = 0;
+        BeginPostFixedRouteTurnSuppress();
       } else if (move_seq_state == SEQ_SPECIAL3_TURN_RIGHT) {
         Dcar_SendPos(0.0f, 0.2f, 0.0f, 20.0f);
         move_seq_state = SEQ_SPECIAL3_FORWARD;
@@ -798,6 +822,7 @@ int main(void)
       } else if (move_seq_state == SEQ_SPECIAL3_TURN_LEFT2) {
         move_seq_state = SEQ_IDLE;
         stop_cmd_count = 0;
+        BeginPostFixedRouteTurnSuppress();
         speed_limit_active = 1; // 完成第四个弯的所有固定动作，开启限速保护
       } else if (move_seq_state == SEQ_SPECIAL6_ROUTE_A_STEP1) {
         Dcar_SendPos(0.0f, 0.7f, 0.0f, 20.0f);
@@ -827,6 +852,7 @@ int main(void)
         SendVisionModeCmd(VISION_FINAL_ROUTE_DONE_CMD);
         move_seq_state = SEQ_IDLE;
         stop_cmd_count = 0;
+        BeginPostFixedRouteTurnSuppress();
         Radar_Reset();
       }
     }
