@@ -523,8 +523,11 @@ int main(void)
           memcpy(lora_frame + sizeof(lora_header), lora_msg, (size_t)msg_len);
 
           extern UART_HandleTypeDef huart4;
-          HAL_UART_Transmit(&huart4, lora_frame,
-                            (uint16_t)(sizeof(lora_header) + (size_t)msg_len), 100);
+          uint16_t lora_frame_len =
+              (uint16_t)(sizeof(lora_header) + (size_t)msg_len);
+          HAL_UART_Transmit(&huart4, lora_frame, lora_frame_len, 100);
+          HAL_Delay(100);
+          HAL_UART_Transmit(&huart4, lora_frame, lora_frame_len, 100);
           pending_lora_type = 0;
         }
       } else if (move_seq_state == SEQ_SPECIAL6_WAIT_LINE_ALIGN) {
